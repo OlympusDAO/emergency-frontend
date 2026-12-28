@@ -95,7 +95,7 @@ async function resolveDynamicArg(
   // pool_balance: read OHM.balanceOf(tokenPoolContract)
   if (arg.envKey === "pool_balance") {
     const ohmAddress = addresses.contracts["OHM"];
-    if (!ohmAddress) throw new Error("OHM contract not found on chain");
+    if (!ohmAddress) throw new Error(`OHM contract not found on chain ${chainId}`);
 
     const balance = await readContract(config, {
       address: ohmAddress,
@@ -107,7 +107,7 @@ async function resolveDynamicArg(
     return balance;
   }
 
-  // external.tokens.X,external.tokens.Y → resolve token addresses from config
+  // external.tokens.X,external.tokens.Y → resolve token addresses from the generated addresses
   if (arg.envKey.startsWith("external.tokens.")) {
     return arg.envKey.split(",").map((key) => {
       const token = addresses.tokens[key.replace("external.tokens.", "")];
@@ -167,9 +167,11 @@ async function proposeSafeTransaction(
   senderAddress: Address,
   chainId: ChainId,
 ): Promise<ShutdownResult> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const provider = (window as any).ethereum;
-  if (!provider) throw new Error("No EIP-1193 provider found");
+  if (!provider)
+    throw new Error(
+      "No browser wallet found. Proposals can only be signed with a browser extension wallet.",
+    );
 
   const protocolKit = await Safe.init({
     provider: provider as string,

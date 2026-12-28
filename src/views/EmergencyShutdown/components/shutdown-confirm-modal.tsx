@@ -74,7 +74,8 @@ export function ShutdownConfirmModal({
             <AlertDialogDescription>
               The shutdown proposal for{" "}
               <span className="font-medium text-foreground">{component.name}</span> has been
-              submitted to the Safe Transaction Service.
+              submitted to the Safe Transaction Service. The component is not shut down until the
+              proposal has the required signatures and is executed.
             </AlertDialogDescription>
           </AlertDialogHeader>
 
@@ -109,11 +110,12 @@ export function ShutdownConfirmModal({
       <AlertDialogContent>
         <div className="flex items-start justify-between">
           <AlertDialogHeader className="flex-1">
-            <AlertDialogTitle>Confirm Emergency Shutdown</AlertDialogTitle>
+            <AlertDialogTitle>Propose Emergency Shutdown</AlertDialogTitle>
             <AlertDialogDescription>
               You are about to propose an emergency shutdown for{" "}
-              <span className="font-medium text-foreground">{component.name}</span>. This action
-              will create a Safe transaction that requires additional signatures to execute.
+              <span className="font-medium text-foreground">{component.name}</span>. This creates a
+              Safe transaction. The component is not shut down until the transaction has the
+              required signatures and is executed.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <Button

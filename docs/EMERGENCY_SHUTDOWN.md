@@ -14,6 +14,7 @@ Technical documentation for the Emergency Shutdown Dashboard — a React fronten
 - [Components](#components)
 - [Access Control](#access-control)
 - [Safe Transaction Flow](#safe-transaction-flow)
+- [Batch Flow](#batch-flow)
 - [Environment Variables](#environment-variables)
 - [Known Limitations](#known-limitations)
 
@@ -24,7 +25,7 @@ Technical documentation for the Emergency Shutdown Dashboard — a React fronten
 ### Prerequisites
 
 - Node.js 24+
-- pnpm 10.33.0
+- pnpm 11.25.0+
 - A WalletConnect Cloud project ID (from [cloud.walletconnect.com](https://cloud.walletconnect.com))
 - A Safe Transaction Service API key (from [safe.global](https://safe.global) → Developer Portal → API Keys)
 
@@ -51,13 +52,14 @@ Required variables:
 
 ### Running codegen
 
-The frontend depends on generated files from the `olympus-v3` repository. Run codegen before the first build:
+The frontend depends on files generated from the `olympus-v3` repository. They are committed, so a fresh clone builds without this step. Run codegen when the config, ABIs or token addresses change in `olympus-v3`:
 
 ```bash
 pnpm codegen:emergency
+pnpm lint
 ```
 
-This fetches `emergency-config.json` and `emergency-abis.json` from GitHub and generates TypeScript files into `src/generated/emergency/`. See [Codegen](#codegen) for details.
+`pnpm lint` formats the generated files, which otherwise fail the CI lint check. Codegen fetches `emergency-config.json`, `emergency-abis.json` and `env.json` from GitHub and generates TypeScript files into `src/generated/emergency/`. See [Codegen](#codegen) for details.
 
 ### Development
 
@@ -65,7 +67,7 @@ This fetches `emergency-config.json` and `emergency-abis.json` from GitHub and g
 pnpm dev
 ```
 
-Opens the app at `http://localhost:5173/emergency`.
+Serves the app at `http://localhost:5173/`.
 
 ### Production build
 
@@ -73,6 +75,14 @@ Opens the app at `http://localhost:5173/emergency`.
 pnpm build
 pnpm preview
 ```
+
+### Tests
+
+```bash
+pnpm test
+```
+
+Runs Vitest once in a jsdom environment (`vitest.config.ts`). It picks up `src/**/*.test.{ts,tsx}`. The tests in `batch-submission.test.tsx` cover the [batch flow](#batch-flow) and the Yield Repurchase Facility calldata. wagmi and the Safe SDKs are mocked, so the tests need no wallet, network or API key.
 
 ---
 
@@ -82,12 +92,14 @@ pnpm preview
 ┌─────────────────────────────────────────────────────┐
 │  olympus-v3 repo (GitHub)                           │
 │  emergency-config.json + emergency-abis.json        │
+│  + src/scripts/env.json                             │
 └──────────────────┬──────────────────────────────────┘
                    │  pnpm codegen:emergency
                    ▼
 ┌─────────────────────────────────────────────────────┐
 │  src/generated/emergency/                           │
-│  types.ts, components.ts, addresses.ts, abis/*.json │
+│  types.ts, components.ts, addresses.ts, index.ts,   │
+│  abis/*.json                                        │
 └──────────────────┬──────────────────────────────────┘
                    │  imported by
                    ▼
@@ -95,14 +107,14 @@ pnpm preview
 │  src/views/EmergencyShutdown/                       │
 │  hooks/ → on-chain reads + Safe API                 │
 │  utils/ → Safe SDK helpers                          │
-│  components/ → UI cards + modal                     │
+│  components/ → UI cards, modals, batch bar          │
 │  index.tsx → main page with access gating           │
 └─────────────────────────────────────────────────────┘
 ```
 
-The frontend is a single-page app with one route (`/emergency`). The data pipeline is:
+The frontend is a single-page app with one route (`/`); any other path redirects to it. The data pipeline is:
 
-1. **Codegen** fetches config + ABIs from the `olympus-v3` repo and generates TypeScript files
+1. **Codegen** fetches config, ABIs and token addresses from the `olympus-v3` repo and generates TypeScript files
 2. **Hooks** read on-chain contract state (via wagmi) and Safe multisig info (via Safe API Kit)
 3. **Components** render the dashboard UI and handle shutdown proposal flow
 
@@ -123,17 +135,21 @@ The codegen script fetches three JSON files from the `olympus-v3` repository:
 
 It then generates TypeScript files into `src/generated/emergency/`.
 
-### Source URL
-// todo: change CallistoDAO to OlympusDAO when PR(https://github.com/OlympusDAO/olympus-v3/pull/198) will merge
-```
-https://raw.githubusercontent.com/CallistoDAO/olympus-v3/emergency/documentation/emergency/
-```
+Codegen throws if `env.json` has no valid address for a token that a component uses on one of its chains.
 
-> **Note**: This URL points to the `CallistoDAO` fork while the upstream PR (https://github.com/OlympusDAO/olympus-v3/pull/198) is pending. Update to `OlympusDAO` once merged.
+### Source URLs
+
+All three files come from the `master` branch of `OlympusDAO/olympus-v3`:
+
+```
+https://raw.githubusercontent.com/OlympusDAO/olympus-v3/master/documentation/emergency/emergency-config.json
+https://raw.githubusercontent.com/OlympusDAO/olympus-v3/master/documentation/emergency/emergency-abis.json
+https://raw.githubusercontent.com/OlympusDAO/olympus-v3/master/src/scripts/env.json
+```
 
 ### What the codegen produces
 
-The script generates 4 TypeScript files and 10 ABI JSON files. All are prefixed with a "DO NOT EDIT" comment.
+The script generates 4 TypeScript files and 12 ABI JSON files. The TypeScript files start with a "DO NOT EDIT" comment. The JSON files have no such comment, but do not edit them either.
 
 ---
 
@@ -152,8 +168,10 @@ src/generated/emergency/
 │   ├── emergency.json
 │   ├── emission_manager.json
 │   ├── heart.json
+│   ├── mintr.json
 │   ├── periphery_enabler.json
 │   ├── reserve_migrator.json
+│   ├── trsry.json
 │   └── yield_repurchase_facility.json
 └── index.ts           # Barrel exports + ABI re-exports
 ```
@@ -165,29 +183,30 @@ Defines the core types used throughout the app:
 - `ChainId` — union of supported chain IDs: `1 | 10 | 42161 | 8453 | 80094 | 11155111`
 - `ChainName` — `"mainnet" | "optimism" | "arbitrum" | "base" | "berachain" | "sepolia"`
 - `MultisigOwner` — `"emergency" | "dao"`
-- `EmergencyComponent` — full component definition including calls, criteria, severity
+- `EmergencyComponent` — full component definition including calls, criteria, severity and an optional `statusCheck`
 - `EmergencyCall` — individual contract call with ABI key, function name, args
-- `ChainAddresses` — contract + multisig addresses per chain
+- `ChainAddresses` — contract, multisig and token addresses per chain
 
 ### `components.ts`
 
-Exports `EMERGENCY_COMPONENTS` — a readonly array of all 15 emergency components. Each component defines:
+Exports `EMERGENCY_COMPONENTS` — a readonly array of all 19 emergency components. Each component defines:
 
 - Which chains it's available on (`availableOn`)
 - Which multisig owns it (`owner`: `"emergency"` or `"dao"`)
 - The contract calls to execute for shutdown (`calls`)
-- Shutdown criteria and post-shutdown steps for the UI
+- Optionally, which on-chain read gives its status (`statusCheck`)
+- Shutdown criteria (shown in the UI) and post-shutdown steps (not shown yet)
 
 ### `addresses.ts`
 
 Exports:
 
-- `EMERGENCY_ADDRESSES` — contract and multisig addresses keyed by chain ID
+- `EMERGENCY_ADDRESSES` — contract, multisig and token addresses keyed by chain ID. `tokens` holds only the tokens that components use on that chain
 - `CHAIN_ID_TO_NAME` / `CHAIN_NAME_TO_ID` — bidirectional chain mappings
 
 ### `abis/`
 
-Each JSON file contains a minimal ABI array with only the functions relevant to emergency operations (shutdown, disable, status checks). These are imported as JSON and re-exported from `index.ts` as typed constants (e.g., `emergencyAbi`, `coolerV2Abi`).
+Each JSON file contains a minimal ABI array with only the functions relevant to emergency operations (shutdown, disable, status checks). These are imported as JSON and re-exported from `index.ts` as constants (e.g., `emergencyAbi`, `coolerV2Abi`).
 
 ---
 
@@ -229,6 +248,8 @@ Checks whether the connected wallet is a signer on the Emergency and/or DAO mult
 2. Calls `apiKit.getSafeInfo(safeAddress)` for both Emergency MS and DAO MS
 3. Checks if the connected address is in the `owners` array
 
+A failed `getSafeInfo` call counts as "not a signer" for that Safe.
+
 **Returns**:
 ```ts
 {
@@ -251,10 +272,12 @@ Reads on-chain status for each emergency component on the current chain.
 
 **How it works**:
 1. Filters `EMERGENCY_COMPONENTS` to those available on the current chain
-2. Builds a batch of `useReadContracts` calls based on each component's ABI key
+2. Builds a batch of `useReadContracts` calls, one per component: the component's `statusCheck` if it has one, otherwise the default check for the ABI key of its first call
 3. Maps the boolean return values to status strings
 
-**Status check strategy per ABI key**:
+Treasury Withdrawals and OHM Minting have a `statusCheck`: they read `active()` on the TRSRY and MINTR modules (`false` = shutdown).
+
+**Default status check per ABI key**:
 
 | ABI Key | Function | `true` = shutdown? |
 |---------|----------|-------------------|
@@ -265,13 +288,15 @@ Reads on-chain status for each emergency component on the current chain.
 | `yield_repurchase_facility` | `isShutdown()` | Yes (true = shutdown) |
 | `emergency` | `isActive()` | No (false = shutdown) |
 
+The status is `unknown` if the read fails or the ABI key has no check. This is always the case for CCIP Token Pool (Mainnet), which uses `ccip_lock_release_pool`. For a component with several calls, the status covers only the one contract that is read.
+
 **Returns**: `{ statuses: Record<string, "active" | "disabled" | "unknown">, isLoading: boolean }`
 
 **Caching**: `refetchInterval: 30s`, `staleTime: 10s` — on-chain status can change, so we poll.
 
 ### `useEmergencyShutdown`
 
-Core mutation hook that builds and proposes a Safe transaction for shutting down a component.
+Core mutation hook that builds and proposes a Safe transaction for shutting down a component. It also returns `shutdownBatch`, which does the same for several components (see [Batch Flow](#batch-flow)).
 
 **Flow**:
 1. Determines which Safe (Emergency MS or DAO MS) based on `component.owner`
@@ -279,7 +304,7 @@ Core mutation hook that builds and proposes a Safe transaction for shutting down
    - Resolves the correct ABI (with special handling for `withdrawLiquidity` → `ccip_lock_release_pool` ABI)
    - Resolves dynamic args on-chain (e.g., `pool_balance` reads `OHM.balanceOf(pool)`)
    - Encodes function data via viem's `encodeFunctionData`
-3. Initializes Safe Protocol Kit with `window.ethereum` provider
+3. Initializes Safe Protocol Kit with the `window.ethereum` provider, so signing needs a browser extension wallet
 4. Creates a Safe transaction (auto-batches via MultiSend if multiple calls)
 5. Signs the transaction with the connected wallet
 6. Proposes the transaction to the Safe Transaction Service via API Kit
@@ -294,19 +319,39 @@ Some components have args with `value: "dynamic"` and an `envKey` that describes
 | `pool_balance` | Reads `OHM.balanceOf(tokenPoolContract)` on-chain |
 | `external.tokens.*` | Looks up each comma-separated token in `EMERGENCY_ADDRESSES[chainId].tokens` |
 
+### `usePendingProposals`
+
+Finds shutdown proposals that already wait in the Emergency MS and DAO MS queues on the current chain.
+
+**How it works**:
+1. Calls `apiKit.getPendingTransactions(safeAddress)` for both Safes
+2. Matches each transaction to a component by target contract and function selector of the component's first call
+
+Only transactions with a single call are matched. Batches and components with several calls go through MultiSend, so their proposals are not detected. Call arguments are not compared.
+
+**Returns**: `{ pendingProposals: Record<string, { confirmations, threshold, safeAppUrl }>, isLoading: boolean }`
+
+**Caching**: `refetchInterval: 60s`, `staleTime: 30s`.
+
+### `useBatchQueue`
+
+Holds the components selected for a batch in React state. The selection is lost on page reload.
+
+**Returns**: `batchQueue`, `batchByOwner` (the same components grouped by `"emergency"` / `"dao"`), `addToBatch`, `removeFromBatch` (takes one or more component IDs), `clearBatch` and `isInBatch`.
+
 ---
 
 ## Utils
 
-All utils are in `src/views/EmergencyShutdown/utils/safeTransaction.ts`.
+The Safe helpers are in `src/views/EmergencyShutdown/utils/safeTransaction.ts`. `constants.ts` in the same folder holds `EXPLORER_URL`, the block explorer base URL per chain.
 
 ### `createSafeApiKit(chainId)`
 
-Creates a `SafeApiKit` instance configured with the chain ID and the `VITE_OLYMPUS_SAFE_API_KEY` env variable. Used by `useIsSafeSigner` (to query Safe info) and `useEmergencyShutdown` (to propose transactions).
+Creates a `SafeApiKit` instance configured with the chain ID and the `VITE_OLYMPUS_SAFE_API_KEY` env variable. Used by `useIsSafeSigner` (to query Safe info), `usePendingProposals` (to query queued transactions) and `useEmergencyShutdown` (to propose transactions).
 
 ### `createSafeProtocolKit(safeAddress, provider)`
 
-Initializes `Safe` Protocol Kit via `Safe.init()`. Used during transaction creation and signing.
+Initializes `Safe` Protocol Kit via `Safe.init()`. Currently unused: `useEmergencyShutdown` calls `Safe.init()` directly.
 
 ### `getSafeAppUrl(chainId, safeAddress, safeTxHash)`
 
@@ -324,14 +369,19 @@ Chain prefix mapping: `eth` (1), `sep` (11155111), `arb1` (42161), `base` (8453)
 
 Card component for each emergency component. Displays:
 
-- Component name with owner badge (Emergency MS = red, DAO MS = purple)
+- Component name with a block explorer link and an owner badge (Emergency MS / DAO MS)
 - Status badge (Active / Disabled / Unknown) with loading skeleton
-- Severity badge (critical / high / medium / low)
+- Severity label with a colored dot (critical / high / medium / low)
 - Description text
+- "Propose Shutdown" button — enabled only if the user is a signer for the component's owner and the status is not Disabled
+- "Add to Batch" / "Remove from Batch" button — shown under the same conditions
+- If a pending proposal is found: its confirmation count, and a link to it in the Safe App instead of the two buttons
+
+A click on the card expands it to show:
+
 - Available networks as badges
-- Shutdown actions (function signatures) as badges
+- Shutdown actions (function names) as badges
 - Shutdown criteria as a bulleted list
-- "Disable" button — enabled only if the user is a signer for the component's owner
 
 ### `shutdown-confirm-modal.tsx`
 
@@ -340,22 +390,33 @@ Two-state modal using AlertDialog:
 1. **Confirmation state**: Shows component info, target Safe address, transaction details (function signatures), shutdown criteria, and a red "Submit Shutdown Proposal" button
 2. **Success state**: Shows the Safe TX hash and a button to open the Safe App where other signers can review and co-sign
 
+### `batch-bar.tsx`
+
+Bar fixed to the bottom of the page while at least one component is selected. Shows the number of selected components, how many proposals they need if both Safes are involved, and the "Clear" and "Review Batch" buttons.
+
+### `batch-review-modal.tsx`
+
+Two-state modal using AlertDialog:
+
+1. **Review state**: Lists the selected components and their calls per Safe, with a red submit button
+2. **Outcome state**: Shows one result per Safe — "Submitted" with the Safe TX hash and a Safe App link, or "Failed" with the error. If any Safe failed, a "Review and Retry" button returns to the review state
+
 ---
 
 ## Access Control
 
-The dashboard implements a strict access gate — components are only visible to authorized signers.
+The dashboard implements a strict access gate — components are only visible to authorized signers. The gate is a UI check only: the Safe enforces who can sign and execute.
 
 | State | What the user sees |
 |-------|-------------------|
 | Not connected | Full-screen "Access Restricted" message with Connect button |
 | Connected, loading | Skeleton loader while Safe API is queried |
-| Connected, not a signer | Full-screen "Unauthorized" message |
+| Connected, not a signer (or the Safe API request failed) | Full-screen "Unauthorized" message |
 | Connected, signer | Full dashboard with components |
 
-**Signer permissions** determine which components a user can shut down:
+**Signer permissions** determine which components a user can propose to shut down:
 
-| Emergency MS Signer | DAO MS Signer | Can Shut Down |
+| Emergency MS Signer | DAO MS Signer | Can Propose Shutdown For |
 |---------------------|---------------|---------------|
 | Yes | No | Only `emergency` owner components |
 | No | Yes | Only `dao` owner components |
@@ -367,7 +428,7 @@ The dashboard implements a strict access gate — components are only visible to
 ## Safe Transaction Flow
 
 ```
-User clicks "Disable"
+User clicks "Propose Shutdown"
     │
     ▼
 ShutdownConfirmModal opens (confirmation state)
@@ -375,8 +436,8 @@ ShutdownConfirmModal opens (confirmation state)
     ▼
 User clicks "Submit Shutdown Proposal"
     │
-    ├── 1. Encode call data (viem encodeFunctionData)
-    ├── 2. Resolve dynamic args on-chain if needed
+    ├── 1. Resolve dynamic args if needed
+    ├── 2. Encode call data (viem encodeFunctionData)
     ├── 3. Safe.init() with window.ethereum
     ├── 4. protocolKit.createTransaction({ transactions })
     ├── 5. protocolKit.getTransactionHash()
@@ -390,7 +451,38 @@ ShutdownConfirmModal (success state)
 User clicks "Open in Safe App" → other signers co-sign → execute
 ```
 
-The Safe Transaction Service API key (`VITE_OLYMPUS_SAFE_API_KEY`) is passed to `SafeApiKit` in the constructor. The API key is required as Safe's public API is being deprecated.
+The Safe Transaction Service API key (`VITE_OLYMPUS_SAFE_API_KEY`) is passed to `SafeApiKit` in the constructor. The API key is required: without it, the constructor throws.
+
+A submitted proposal does not shut anything down. The component stays as it is until the proposal has the required signatures and is executed.
+
+---
+
+## Batch Flow
+
+Signers can select several components and propose them together. Each Safe gets one proposal with the calls of all its selected components.
+
+```
+User clicks "Add to Batch" on one or more cards
+    │
+    ▼
+BatchBar → "Review Batch" → BatchReviewModal (review state)
+    │
+    ▼
+User clicks "Submit Batch Proposal" / "Submit 2 Proposals"
+    │
+    ├── Emergency MS: build calls → sign → propose
+    ├── DAO MS:       build calls → sign → propose
+    │
+    ▼
+BatchReviewModal (outcome state): one result per Safe
+    │
+    ├── Submitted → components leave the selection
+    └── Failed    → components stay selected → "Review and Retry"
+```
+
+Both Safes are processed in parallel, and a failure on one does not stop the other. `shutdownBatch` returns one `BatchOutcome` per Safe: `owner`, `components`, and either `status: "submitted"` with the `result`, or `status: "failed"` with the `error` message. A retry sends only the components that are still selected.
+
+The calls in one proposal run through MultiSend, so they all succeed or all revert when the proposal is executed.
 
 ---
 
@@ -415,7 +507,8 @@ Get your Safe API key from: https://safe.global/ -> Developer Portal -> API Keys
 
 ```
 scripts/
-└── emergency-codegen.ts            # Codegen script
+├── emergency-codegen.ts            # Codegen script
+└── reenable-sepolia-batch.json     # Safe Transaction Builder batch to re-enable components on Sepolia
 
 src/
 ├── config/
@@ -428,17 +521,23 @@ src/
 │   └── index.ts
 └── views/EmergencyShutdown/
     ├── index.tsx                    # Main page with access gating
+    ├── batch-submission.test.tsx    # Batch flow tests
     ├── components/
     │   ├── emergency-component-card.tsx
     │   ├── shutdown-confirm-modal.tsx
+    │   ├── batch-bar.tsx
+    │   ├── batch-review-modal.tsx
     │   └── index.ts
     ├── hooks/
     │   ├── useIsSafeSigner.ts
     │   ├── useComponentStatus.ts
     │   ├── useEmergencyShutdown.ts
+    │   ├── usePendingProposals.ts
+    │   ├── useBatchQueue.ts
     │   └── index.ts
     └── utils/
         ├── safeTransaction.ts
+        ├── constants.ts
         └── index.ts
 ```
 
@@ -446,7 +545,6 @@ src/
 
 ## Known Limitations
 
-- **`withdrawLiquidity` ABI override**: The config specifies `abi: "periphery_enabler"` for `withdrawLiquidity`, but this function exists on the `ccip_lock_release_pool` contract. The `useEmergencyShutdown` hook has a runtime override to use the correct ABI.
-- **Codegen source URL**: Currently points to the `CallistoDAO` fork. Update `BASE_URL` in `scripts/emergency-codegen.ts` to `OlympusDAO` once the upstream PR merges.
+- **`withdrawLiquidity` ABI override**: The `useEmergencyShutdown` hook always uses the `ccip_lock_release_pool` ABI for `withdrawLiquidity`. The config now specifies this ABI itself, so the override is redundant.
 - **Node.js polyfills**: `@safe-global/protocol-kit` uses Node.js built-ins (`Buffer`, `stream`, etc.). The `vite-plugin-node-polyfills` plugin is required in `vite.config.ts` to shim these for the browser.
 - **RainbowKit + wagmi version lock**: RainbowKit 2.2.x requires `wagmi ^2.9.0`. Do not upgrade to wagmi v3 without a matching RainbowKit release.

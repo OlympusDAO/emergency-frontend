@@ -186,7 +186,7 @@ export function EmergencyComponentCard({
                         onDisable(component);
                       }}
                     >
-                      {status === "disabled" ? "Already Disabled" : "Disable"}
+                      {status === "disabled" ? "Already Disabled" : "Propose Shutdown"}
                     </Button>
                   </>
                 )}

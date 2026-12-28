@@ -45,7 +45,7 @@ async function checkSignerStatus(
       emergencyOwnerCount = info.owners.length;
       isEmergencySigner = info.owners.some((o) => o.toLowerCase() === lowerUser);
     } catch {
-      // Safe may not exist on this chain
+      // Safe may not exist on this chain, or the Safe API request failed
     }
   }
 
@@ -61,7 +61,7 @@ async function checkSignerStatus(
       daoOwnerCount = info.owners.length;
       isDaoSigner = info.owners.some((o) => o.toLowerCase() === lowerUser);
     } catch {
-      // Safe may not exist on this chain
+      // Safe may not exist on this chain, or the Safe API request failed
     }
   }
 

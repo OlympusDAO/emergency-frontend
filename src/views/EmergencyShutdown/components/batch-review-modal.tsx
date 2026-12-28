@@ -65,7 +65,7 @@ export function BatchReviewModal({
 
     let description = `${submittedCount} batch proposals have been submitted.`;
     if (failedCount > 0) {
-      description = `${submittedCount} of ${outcomes.length} batch proposals submitted. Failed components are still selected for retry.`;
+      description = `${submittedCount} of ${outcomes.length} batch ${outcomes.length === 1 ? "proposal" : "proposals"} submitted. Failed components are still selected, so you can retry them.`;
     } else if (submittedCount === 1) {
       description = "1 batch proposal has been submitted.";
     }
@@ -78,16 +78,21 @@ export function BatchReviewModal({
               {failedCount === 0 ? (
                 <>
                   <IconCheck className="size-4 text-green-500" />
-                  Batch Proposals Submitted
+                  {submittedCount === 1 ? "Batch Proposal Submitted" : "Batch Proposals Submitted"}
                 </>
               ) : (
                 <>
                   <IconAlertTriangle className="size-4 text-destructive" />
-                  {submittedCount === 0 ? "Batch Proposals Failed" : "Batch Partially Submitted"}
+                  {submittedCount > 0
+                    ? "Batch Partially Submitted"
+                    : `Batch ${failedCount === 1 ? "Proposal" : "Proposals"} Failed`}
                 </>
               )}
             </AlertDialogTitle>
-            <AlertDialogDescription>{description}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {description} No component is shut down until its proposal has the required signatures
+              and is executed.
+            </AlertDialogDescription>
           </AlertDialogHeader>
 
           <div className="space-y-3 max-h-[60vh] overflow-y-auto">
@@ -161,7 +166,8 @@ export function BatchReviewModal({
               You are about to propose {allComponents.length}{" "}
               {allComponents.length === 1 ? "component shutdown" : "component shutdowns"} (
               {totalCalls} {totalCalls === 1 ? "call" : "calls"} total).
-              {ownerCount > 1 && " This will create separate proposals for each Safe."}
+              {ownerCount > 1 && " This will create a separate proposal for each Safe."} No
+              component is shut down until its proposal has the required signatures and is executed.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <Button

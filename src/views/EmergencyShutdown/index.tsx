@@ -191,8 +191,9 @@ export default function EmergencyShutdown() {
           <IconShieldLock className="size-12 text-destructive/40" />
           <h2 className="text-lg font-semibold">Unauthorized</h2>
           <p className="text-sm text-muted-foreground max-w-md">
-            Your connected wallet is not a signer on any of the protocol multisigs on this network.
-            Switch to an authorized wallet or change the network to access shutdown controls.
+            We could not confirm that your connected wallet is a signer on the Emergency or DAO
+            multisig on this network. Switch to a signer wallet or change the network. If you are a
+            signer, the Safe API may be unavailable: reload the page to check again.
           </p>
         </main>
       )}
@@ -272,7 +273,7 @@ export default function EmergencyShutdown() {
 
           {/* Filter Controls */}
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold">Contracts ({filteredComponents.length})</h2>
+            <h2 className="text-base font-semibold">Components ({filteredComponents.length})</h2>
             <Select value={ownerFilter} onValueChange={(v) => setOwnerFilter(v as OwnerFilter)}>
               <SelectTrigger>
                 <SelectValue placeholder="Filter by owner" />
@@ -306,7 +307,10 @@ export default function EmergencyShutdown() {
           {filteredComponents.length === 0 && (
             <div className="text-center py-12 text-muted-foreground text-sm">
               No components available on {chainName}
-              {ownerFilter !== "all" ? ` for ${ownerFilter} multisig` : ""}.
+              {ownerFilter !== "all"
+                ? ` for the ${ownerFilter === "emergency" ? "Emergency" : "DAO"} multisig`
+                : ""}
+              .
             </div>
           )}
         </main>

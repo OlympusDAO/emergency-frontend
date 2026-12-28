@@ -109,7 +109,7 @@ test("mixed result shows each Safe and retries only the failed one", async () =>
   expect(review.textContent).not.toContain(EMERGENCY_COMPONENT);
   await user.click(within(review).getByRole("button", { name: "Submit Batch Proposal" }));
 
-  await screen.findByText("Batch Proposals Submitted");
+  await screen.findByText("Batch Proposal Submitted");
   expect(proposedSafes()).toEqual([DAO_SAFE]);
   expect(screen.queryByText("Review Batch")).toBeNull();
 });
@@ -144,7 +144,7 @@ test("Yield Repurchase Facility shutdown sends USDS and sUSDS to the treasury", 
   const user = await addToBatchAndReview(componentName("yield-repurchase-facility"));
   await user.click(await screen.findByRole("button", { name: "Submit Batch Proposal" }));
 
-  await screen.findByText("Batch Proposals Submitted");
+  await screen.findByText("Batch Proposal Submitted");
   expect(proposedSafes()).toEqual([DAO_SAFE]);
   const [{ safeTransactionData }] = mocks.proposeTransaction.mock.calls[0];
   expect(safeTransactionData.transactions).toEqual([
