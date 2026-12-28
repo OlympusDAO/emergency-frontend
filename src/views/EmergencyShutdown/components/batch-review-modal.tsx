@@ -14,7 +14,8 @@ import { Separator } from "@/components/ui/separator";
 import { IconAlertTriangle, IconExternalLink, IconCheck, IconX } from "@tabler/icons-react";
 import type { EmergencyComponent, ChainId, MultisigOwner } from "@/generated/emergency";
 import { EMERGENCY_ADDRESSES } from "@/generated/emergency";
-import type { BatchOutcome } from "../hooks";
+import { useShutdownCheck, type BatchOutcome } from "../hooks";
+import { ShutdownWarnings } from "./shutdown-warnings.tsx";
 
 interface BatchReviewModalProps {
   batchByOwner: Partial<Record<MultisigOwner, EmergencyComponent[]>>;
@@ -22,6 +23,7 @@ interface BatchReviewModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSubmit: () => Promise<BatchOutcome[]>;
+  onRemove: (...componentIds: string[]) => void;
   isPending: boolean;
 }
 
@@ -31,17 +33,22 @@ export function BatchReviewModal({
   open,
   onOpenChange,
   onSubmit,
+  onRemove,
   isPending,
 }: BatchReviewModalProps) {
   const [outcomes, setOutcomes] = useState<BatchOutcome[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { warnings, isChecking, runCheck, resetCheck } = useShutdownCheck(chainId);
 
   const addresses = EMERGENCY_ADDRESSES[chainId];
   const allComponents = Object.values(batchByOwner).flat();
   const totalCalls = allComponents.reduce((sum, c) => sum + c.calls.length, 0);
   const ownerCount = Object.keys(batchByOwner).length;
 
-  const handleSubmit = async () => {
+  const failingIds = warnings.filter((w) => w.kind === "reverts").map((w) => w.component.id);
+
+  const submit = async () => {
+    resetCheck();
     try {
       setError(null);
       setOutcomes(await onSubmit());
@@ -50,12 +57,24 @@ export function BatchReviewModal({
     }
   };
 
+  const handleSubmit = async () => {
+    setError(null);
+    if (await runCheck(allComponents)) await submit();
+  };
+
   const handleClose = (nextOpen: boolean) => {
     if (!nextOpen) {
+      resetCheck();
       setOutcomes(null);
       setError(null);
     }
     onOpenChange(nextOpen);
+  };
+
+  const handleRemoveFailing = () => {
+    onRemove(...failingIds);
+    resetCheck();
+    if (failingIds.length === allComponents.length) handleClose(false);
   };
 
   // Outcome state
@@ -230,6 +249,14 @@ export function BatchReviewModal({
           )}
         </div>
 
+        <ShutdownWarnings warnings={warnings}>
+          {failingIds.length > 0 && (
+            <Button variant="outline" size="sm" onClick={handleRemoveFailing}>
+              Remove Failing {failingIds.length === 1 ? "Component" : "Components"}
+            </Button>
+          )}
+        </ShutdownWarnings>
+
         {error && (
           <div className="rounded-md bg-destructive/10 border border-destructive/20 p-3 text-sm text-destructive">
             {error}
@@ -243,12 +270,16 @@ export function BatchReviewModal({
           <Button
             variant="destructive"
             size="lg"
-            onClick={handleSubmit}
-            disabled={isPending || allComponents.length === 0}
+            onClick={warnings.length > 0 ? submit : handleSubmit}
+            disabled={isPending || isChecking || allComponents.length === 0}
           >
             {isPending
               ? "Submitting..."
-              : `Submit ${ownerCount > 1 ? `${ownerCount} Proposals` : "Batch Proposal"}`}
+              : isChecking
+                ? "Checking..."
+                : warnings.length > 0
+                  ? "Submit Anyway"
+                  : `Submit ${ownerCount > 1 ? `${ownerCount} Proposals` : "Batch Proposal"}`}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

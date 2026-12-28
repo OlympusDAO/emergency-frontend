@@ -43,7 +43,7 @@ import { EXPLORER_URL } from "./utils";
 
 type OwnerFilter = "all" | MultisigOwner;
 
-const STATUS_ORDER: Record<string, number> = { active: 0, unknown: 1, disabled: 2 };
+const STATUS_ORDER: Record<string, number> = { active: 0, partial: 0, unknown: 1, disabled: 2 };
 const SEVERITY_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
 const WARNING_DISMISSED_KEY = "emergency-warning-dismissed";
@@ -63,7 +63,7 @@ export default function EmergencyShutdown() {
 
   const { isEmergencySigner, isDaoSigner, isLoading: signerLoading } = useIsSafeSigner();
 
-  const { statuses, isLoading: statusLoading } = useComponentStatus(chainId);
+  const { statuses, remainingCalls, isLoading: statusLoading } = useComponentStatus(chainId);
   const { shutdown, isPending, shutdownBatch, isBatchPending } = useEmergencyShutdown();
   const { pendingProposals } = usePendingProposals();
   const { batchQueue, addToBatch, removeFromBatch, clearBatch, isInBatch, batchByOwner } =
@@ -117,8 +117,19 @@ export default function EmergencyShutdown() {
     }
   };
 
+  // A call that is already in effect can revert and take the whole proposal down.
+  const withRemainingCalls = (component: EmergencyComponent): EmergencyComponent => ({
+    ...component,
+    calls: remainingCalls[component.id] ?? component.calls,
+  });
+
+  const batchToPropose: typeof batchByOwner = {};
+  for (const [owner, components] of Object.entries(batchByOwner)) {
+    batchToPropose[owner as MultisigOwner] = components.map(withRemainingCalls);
+  }
+
   const handleBatchSubmit = async () => {
-    const outcomes = await shutdownBatch(batchByOwner);
+    const outcomes = await shutdownBatch(batchToPropose);
     const submitted = outcomes.filter((o) => o.status === "submitted");
     const failedCount = outcomes.length - submitted.length;
 
@@ -318,7 +329,7 @@ export default function EmergencyShutdown() {
 
       {/* Shutdown Confirmation Modal */}
       <ShutdownConfirmModal
-        component={selectedComponent}
+        component={selectedComponent && withRemainingCalls(selectedComponent)}
         chainId={chainId}
         open={modalOpen}
         onOpenChange={setModalOpen}
@@ -334,11 +345,12 @@ export default function EmergencyShutdown() {
         onClear={clearBatch}
       />
       <BatchReviewModal
-        batchByOwner={batchByOwner}
+        batchByOwner={batchToPropose}
         chainId={chainId}
         open={batchReviewOpen}
         onOpenChange={setBatchReviewOpen}
         onSubmit={handleBatchSubmit}
+        onRemove={removeFromBatch}
         isPending={isBatchPending}
       />
     </div>

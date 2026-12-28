@@ -82,7 +82,7 @@ pnpm preview
 pnpm test
 ```
 
-Runs Vitest once in a jsdom environment (`vitest.config.ts`). It picks up `src/**/*.test.{ts,tsx}`. The tests in `batch-submission.test.tsx` cover the [batch flow](#batch-flow) and the Yield Repurchase Facility calldata. wagmi and the Safe SDKs are mocked, so the tests need no wallet, network or API key.
+Runs Vitest once in a jsdom environment (`vitest.config.ts`). It picks up `src/**/*.test.{ts,tsx}`. The tests in `batch-submission.test.tsx` cover the [batch flow](#batch-flow), the [pre-signing check](#checkshutdownscomponents-chainid), partly disabled components and the Yield Repurchase Facility calldata. wagmi and the Safe SDKs are mocked, so the tests need no wallet, network or API key.
 
 ---
 
@@ -106,7 +106,7 @@ Runs Vitest once in a jsdom environment (`vitest.config.ts`). It picks up `src/*
 ┌─────────────────────────────────────────────────────┐
 │  src/views/EmergencyShutdown/                       │
 │  hooks/ → on-chain reads + Safe API                 │
-│  utils/ → Safe SDK helpers                          │
+│  utils/ → call building, checks, Safe SDK helpers   │
 │  components/ → UI cards, modals, batch bar          │
 │  index.tsx → main page with access gating           │
 └─────────────────────────────────────────────────────┘
@@ -272,7 +272,7 @@ Reads on-chain status for each emergency component on the current chain.
 
 **How it works**:
 1. Filters `EMERGENCY_COMPONENTS` to those available on the current chain
-2. Builds a batch of `useReadContracts` calls, one per component: the component's `statusCheck` if it has one, otherwise the default check for the ABI key of its first call
+2. Builds a batch of `useReadContracts` calls, one per shutdown call: the component's `statusCheck` if it has one, otherwise the default check for the ABI key of the call, on the contract that the call targets
 3. Maps the boolean return values to status strings
 
 Treasury Withdrawals and OHM Minting have a `statusCheck`: they read `active()` on the TRSRY and MINTR modules (`false` = shutdown).
@@ -282,15 +282,24 @@ Treasury Withdrawals and OHM Minting have a `statusCheck`: they read `active()` 
 | ABI Key | Function | `true` = shutdown? |
 |---------|----------|-------------------|
 | `periphery_enabler` | `isEnabled()` | No (false = shutdown) |
-| `cooler_v2` | `borrowsPaused()` | Yes (true = shutdown) |
+| `cooler_v2` | `borrowsPaused()`, or `liquidationsPaused()` for `setLiquidationsPaused` | Yes (true = shutdown) |
 | `cross_chain_bridge` | `bridgeActive()` | No (false = shutdown) |
 | `reserve_migrator` | `locallyActive()` | No (false = shutdown) |
 | `yield_repurchase_facility` | `isShutdown()` | Yes (true = shutdown) |
 | `emergency` | `isActive()` | No (false = shutdown) |
 
-The status is `unknown` if the read fails or the ABI key has no check. This is always the case for CCIP Token Pool (Mainnet), which uses `ccip_lock_release_pool`. For a component with several calls, the status covers only the one contract that is read.
+The status of a component combines its calls:
 
-**Returns**: `{ statuses: Record<string, "active" | "disabled" | "unknown">, isLoading: boolean }`
+| Status | Meaning |
+|--------|---------|
+| `active` | At least one call is confirmed not in effect, and none is confirmed in effect |
+| `partial` | Some calls are in effect, but not all are confirmed |
+| `disabled` | Every call is confirmed in effect |
+| `unknown` | No call could be checked, because the reads failed or the ABI key has no check. This is always the case for CCIP Token Pool (Mainnet), which uses `ccip_lock_release_pool` |
+
+If the status is `partial`, `remainingCalls` leaves out the calls that are already in effect, and the dialogs propose only the others. Some contracts revert when they are disabled twice, which would take the whole proposal down.
+
+**Returns**: `{ statuses: Record<string, "active" | "partial" | "disabled" | "unknown">, remainingCalls: Record<string, readonly EmergencyCall[]>, isLoading: boolean }`
 
 **Caching**: `refetchInterval: 30s`, `staleTime: 10s` — on-chain status can change, so we poll.
 
@@ -339,11 +348,26 @@ Holds the components selected for a batch in React state. The selection is lost 
 
 **Returns**: `batchQueue`, `batchByOwner` (the same components grouped by `"emergency"` / `"dao"`), `addToBatch`, `removeFromBatch` (takes one or more component IDs), `clearBatch` and `isInBatch`.
 
+### `useShutdownCheck`
+
+Runs [`checkShutdowns`](#checkshutdownscomponents-chainid) for a dialog and holds its warnings. Closing the dialog or switching the network cancels a running check, so its result can no longer start a submission.
+
+**Returns**: `{ warnings, isChecking, runCheck, resetCheck }`. `runCheck` resolves to `true` only if the check found nothing and was not cancelled.
+
 ---
 
 ## Utils
 
-The Safe helpers are in `src/views/EmergencyShutdown/utils/safeTransaction.ts`. `constants.ts` in the same folder holds `EXPLORER_URL`, the block explorer base URL per chain.
+The Safe helpers are in `src/views/EmergencyShutdown/utils/safeTransaction.ts`. In the same folder, `buildTransactions.ts` resolves args and encodes the shutdown calls, and `constants.ts` holds `EXPLORER_URL`, the block explorer base URL per chain.
+
+### `checkShutdowns(components, chainId)`
+
+Simulates every call with `eth_call` from the component's owner Safe before anything is signed. It returns one warning per component with a problem:
+
+- `reverts` — the shutdown would fail if executed now, with the contract, function and reason
+- `unchecked` — the check could not run, for example because of an RPC outage or the 10 second timeout
+
+Warnings never block a submission: the dialogs show them and offer "Submit Anyway". The simulation uses the current chain state and tests each call on its own, so a later state change can still make a proposal revert.
 
 ### `createSafeApiKit(chainId)`
 
@@ -370,7 +394,7 @@ Chain prefix mapping: `eth` (1), `sep` (11155111), `arb1` (42161), `base` (8453)
 Card component for each emergency component. Displays:
 
 - Component name with a block explorer link and an owner badge (Emergency MS / DAO MS)
-- Status badge (Active / Disabled / Unknown) with loading skeleton
+- Status badge (Active / Partially Disabled / Disabled / Unknown) with loading skeleton
 - Severity label with a colored dot (critical / high / medium / low)
 - Description text
 - "Propose Shutdown" button — enabled only if the user is a signer for the component's owner and the status is not Disabled
@@ -387,7 +411,7 @@ A click on the card expands it to show:
 
 Two-state modal using AlertDialog:
 
-1. **Confirmation state**: Shows component info, target Safe address, transaction details (function signatures), shutdown criteria, and a red "Submit Shutdown Proposal" button
+1. **Confirmation state**: Shows component info, target Safe address, transaction details (function signatures), shutdown criteria, and a red "Submit Shutdown Proposal" button. If the pre-signing check finds a problem, it shows a warning and the button changes to "Submit Anyway"
 2. **Success state**: Shows the Safe TX hash and a button to open the Safe App where other signers can review and co-sign
 
 ### `batch-bar.tsx`
@@ -398,7 +422,7 @@ Bar fixed to the bottom of the page while at least one component is selected. Sh
 
 Two-state modal using AlertDialog:
 
-1. **Review state**: Lists the selected components and their calls per Safe, with a red submit button
+1. **Review state**: Lists the selected components and their calls per Safe, with a red submit button. If the pre-signing check finds a problem, it shows a warning, a button to remove the failing components, and "Submit Anyway"
 2. **Outcome state**: Shows one result per Safe — "Submitted" with the Safe TX hash and a Safe App link, or "Failed" with the error. If any Safe failed, a "Review and Retry" button returns to the review state
 
 ---
@@ -436,6 +460,9 @@ ShutdownConfirmModal opens (confirmation state)
     ▼
 User clicks "Submit Shutdown Proposal"
     │
+    ▼
+checkShutdowns() simulates the calls → on a warning: "Submit Anyway" or cancel
+    │
     ├── 1. Resolve dynamic args if needed
     ├── 2. Encode call data (viem encodeFunctionData)
     ├── 3. Safe.init() with window.ethereum
@@ -469,6 +496,9 @@ BatchBar → "Review Batch" → BatchReviewModal (review state)
     │
     ▼
 User clicks "Submit Batch Proposal" / "Submit 2 Proposals"
+    │
+    ▼
+checkShutdowns() simulates the calls → on a warning: remove, "Submit Anyway" or cancel
     │
     ├── Emergency MS: build calls → sign → propose
     ├── DAO MS:       build calls → sign → propose
@@ -527,6 +557,7 @@ src/
     │   ├── shutdown-confirm-modal.tsx
     │   ├── batch-bar.tsx
     │   ├── batch-review-modal.tsx
+    │   ├── shutdown-warnings.tsx
     │   └── index.ts
     ├── hooks/
     │   ├── useIsSafeSigner.ts
@@ -534,9 +565,12 @@ src/
     │   ├── useEmergencyShutdown.ts
     │   ├── usePendingProposals.ts
     │   ├── useBatchQueue.ts
+    │   ├── useShutdownCheck.ts
     │   └── index.ts
     └── utils/
         ├── safeTransaction.ts
+        ├── buildTransactions.ts
+        ├── checkShutdowns.ts
         ├── constants.ts
         └── index.ts
 ```

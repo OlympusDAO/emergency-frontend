@@ -16,13 +16,13 @@ import { Separator } from "@/components/ui/separator";
 import { IconExternalLink, IconChevronDown } from "@tabler/icons-react";
 import type { EmergencyComponent, ChainId } from "@/generated/emergency";
 import { EMERGENCY_ADDRESSES } from "@/generated/emergency";
-import type { PendingProposal } from "../hooks";
+import type { ComponentStatus, PendingProposal } from "../hooks";
 import { EXPLORER_URL } from "../utils";
 
 interface EmergencyComponentCardProps {
   component: EmergencyComponent;
   chainId: ChainId;
-  status: "active" | "disabled" | "unknown";
+  status: ComponentStatus;
   statusLoading: boolean;
   canExecute: boolean;
   onDisable: (component: EmergencyComponent) => void;
@@ -30,6 +30,13 @@ interface EmergencyComponentCardProps {
   isInBatch?: boolean;
   onToggleBatch?: (component: EmergencyComponent) => void;
 }
+
+const STATUS_LABEL: Record<ComponentStatus, string> = {
+  active: "Active",
+  partial: "Partially Disabled",
+  disabled: "Disabled",
+  unknown: "Unknown",
+};
 
 const SEVERITY_DOT_COLOR: Record<string, string> = {
   critical: "bg-red-500",
@@ -140,11 +147,7 @@ export function EmergencyComponentCard({
                           : "secondary"
                     }
                   >
-                    {status === "active"
-                      ? "Active"
-                      : status === "disabled"
-                        ? "Disabled"
-                        : "Unknown"}
+                    {STATUS_LABEL[status]}
                   </Badge>
                 )}
 

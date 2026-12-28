@@ -13,6 +13,8 @@ import { Badge } from "@/components/ui/badge";
 import type { EmergencyComponent, ChainId } from "@/generated/emergency";
 import { EMERGENCY_ADDRESSES } from "@/generated/emergency";
 import { IconExternalLink, IconCheck, IconX } from "@tabler/icons-react";
+import { useShutdownCheck } from "../hooks";
+import { ShutdownWarnings } from "./shutdown-warnings.tsx";
 
 interface ShutdownConfirmModalProps {
   component: EmergencyComponent | null;
@@ -36,6 +38,7 @@ export function ShutdownConfirmModal({
     safeAppUrl: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { warnings, isChecking, runCheck, resetCheck } = useShutdownCheck(chainId);
 
   if (!component) return null;
 
@@ -43,7 +46,8 @@ export function ShutdownConfirmModal({
   const safeAddress =
     component.owner === "emergency" ? addresses?.multisigs.emergency : addresses?.multisigs.dao;
 
-  const handleConfirm = async () => {
+  const submit = async () => {
+    resetCheck();
     try {
       setError(null);
       const res = await onConfirm(component);
@@ -53,8 +57,14 @@ export function ShutdownConfirmModal({
     }
   };
 
+  const handleConfirm = async () => {
+    setError(null);
+    if (await runCheck([component])) await submit();
+  };
+
   const handleClose = (nextOpen: boolean) => {
     if (!nextOpen) {
+      resetCheck();
       setResult(null);
       setError(null);
     }
@@ -173,6 +183,8 @@ export function ShutdownConfirmModal({
             </div>
           )}
 
+          <ShutdownWarnings warnings={warnings} />
+
           {error && (
             <div className="rounded-md bg-destructive/10 border border-destructive/20 p-3 text-sm text-destructive">
               {error}
@@ -184,8 +196,19 @@ export function ShutdownConfirmModal({
           <AlertDialogCancel disabled={isPending} size="lg">
             Cancel
           </AlertDialogCancel>
-          <Button variant="destructive" size="lg" onClick={handleConfirm} disabled={isPending}>
-            {isPending ? "Submitting..." : "Submit Shutdown Proposal"}
+          <Button
+            variant="destructive"
+            size="lg"
+            onClick={warnings.length > 0 ? submit : handleConfirm}
+            disabled={isPending || isChecking}
+          >
+            {isPending
+              ? "Submitting..."
+              : isChecking
+                ? "Checking..."
+                : warnings.length > 0
+                  ? "Submit Anyway"
+                  : "Submit Shutdown Proposal"}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

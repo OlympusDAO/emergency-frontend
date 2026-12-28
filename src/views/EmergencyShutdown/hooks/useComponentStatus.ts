@@ -5,6 +5,7 @@ import {
   CHAIN_ID_TO_NAME,
   type ChainId,
   type ChainName,
+  type EmergencyCall,
   type EmergencyComponent,
   emergencyAbi,
   coolerV2Abi,
@@ -17,7 +18,8 @@ import {
 } from "@/generated/emergency";
 import type { Abi } from "viem";
 
-type StatusMap = Record<string, "active" | "disabled" | "unknown">;
+/** `partial`: some of the component's calls are already in effect, but not all. */
+export type ComponentStatus = "active" | "partial" | "disabled" | "unknown";
 
 interface StatusCheckConfig {
   abi: Abi;
@@ -38,11 +40,11 @@ const ABI_MAP: Record<string, Abi> = {
 };
 
 /**
- * Maps abiKey to the default status-check function and its interpretation.
+ * Maps a call to the default status-check function and its interpretation.
  * Used when a component does not specify an explicit `statusCheck`.
  */
-function getDefaultStatusCheck(abiKey: string): StatusCheckConfig | null {
-  switch (abiKey) {
+function getDefaultStatusCheck(call: EmergencyCall): StatusCheckConfig | null {
+  switch (call.abi) {
     case "periphery_enabler":
       return {
         abi: peripheryEnablerAbi as Abi,
@@ -52,7 +54,8 @@ function getDefaultStatusCheck(abiKey: string): StatusCheckConfig | null {
     case "cooler_v2":
       return {
         abi: coolerV2Abi as Abi,
-        functionName: "borrowsPaused",
+        functionName:
+          call.function === "setLiquidationsPaused" ? "liquidationsPaused" : "borrowsPaused",
         trueIsShutdown: true, // true = paused = shutdown
       };
     case "cross_chain_bridge":
@@ -85,48 +88,33 @@ function getDefaultStatusCheck(abiKey: string): StatusCheckConfig | null {
 }
 
 /**
- * Resolves the status check config for a component.
- * Uses the explicit `statusCheck` field when present, otherwise falls back
- * to deriving the check from `calls[0].abi`.
+ * Resolves the on-chain read that tells if a call is already in effect.
+ * Uses the component's `statusCheck` when present, otherwise the default check
+ * for the ABI key of the call, on the contract that the call targets.
  */
-function resolveStatusCheck(component: EmergencyComponent): StatusCheckConfig | null {
-  if (component.statusCheck) {
-    const abi = ABI_MAP[component.statusCheck.abi];
-    if (!abi) return null;
-    return {
-      abi,
-      functionName: component.statusCheck.functionName,
-      trueIsShutdown: component.statusCheck.trueIsShutdown,
-    };
+function resolveStatusCheck(
+  component: EmergencyComponent,
+  call: EmergencyCall,
+  chainId: ChainId,
+): (StatusCheckConfig & { address: `0x${string}` }) | null {
+  const { statusCheck } = component;
+  const contractName = (statusCheck ?? call).contractKey.split(".").pop()!;
+  const address = EMERGENCY_ADDRESSES[chainId]?.contracts[contractName];
+  if (!address) return null;
+
+  if (statusCheck) {
+    const abi = ABI_MAP[statusCheck.abi];
+    return abi ? { ...statusCheck, abi, address } : null;
   }
 
-  const abiKey = component.calls[0]?.abi;
-  if (!abiKey) return null;
-  return getDefaultStatusCheck(abiKey);
-}
-
-/**
- * Resolves the contract address for a component's status check on the given chain.
- * Uses the `statusCheck.contractKey` when present, otherwise falls back to `calls[0].contractKey`.
- */
-function resolveStatusAddress(
-  component: EmergencyComponent,
-  chainId: ChainId,
-): `0x${string}` | null {
-  const addresses = EMERGENCY_ADDRESSES[chainId];
-  if (!addresses) return null;
-
-  const contractKey = component.statusCheck?.contractKey ?? component.calls[0]?.contractKey;
-  if (!contractKey) return null;
-
-  const contractName = contractKey.split(".").pop();
-  if (!contractName) return null;
-
-  return (addresses.contracts[contractName] as `0x${string}`) ?? null;
+  const check = getDefaultStatusCheck(call);
+  return check && { ...check, address };
 }
 
 export function useComponentStatus(chainId: ChainId): {
-  statuses: StatusMap;
+  statuses: Record<string, ComponentStatus>;
+  /** The calls that still need to run. Leaves out those already in effect if the status is `partial`. */
+  remainingCalls: Record<string, readonly EmergencyCall[]>;
   isLoading: boolean;
 } {
   const chainName: ChainName | undefined = CHAIN_ID_TO_NAME[chainId];
@@ -134,55 +122,47 @@ export function useComponentStatus(chainId: ChainId): {
     (c) => chainName && c.availableOn.includes(chainName),
   );
 
-  // Build the contracts array for useReadContracts
-  const contracts = chainComponents
-    .map((component) => {
-      const check = resolveStatusCheck(component);
-      if (!check) return null;
-
-      const address = resolveStatusAddress(component, chainId);
-      if (!address) return null;
-
-      return {
-        address,
-        abi: check.abi,
-        functionName: check.functionName,
-        chainId,
-      };
-    })
-    .filter((c): c is NonNullable<typeof c> => c !== null);
+  const checks = chainComponents.flatMap((component) =>
+    component.calls.flatMap((call) => {
+      const check = resolveStatusCheck(component, call, chainId);
+      return check ? [{ call, check }] : [];
+    }),
+  );
 
   const { data, isLoading } = useReadContracts({
-    contracts,
+    contracts: checks.map(({ check }) => ({
+      address: check.address,
+      abi: check.abi,
+      functionName: check.functionName,
+      chainId,
+    })),
     query: {
       refetchInterval: 30_000,
       staleTime: 10_000,
     },
   });
 
-  const statuses: StatusMap = {};
-  let dataIdx = 0;
-
-  for (const component of chainComponents) {
-    const check = resolveStatusCheck(component);
-    const address = resolveStatusAddress(component, chainId);
-    if (!check || !address) {
-      statuses[component.id] = "unknown";
-      continue;
+  // A call without an entry has no check, or its read failed.
+  const isShutdown = new Map<EmergencyCall, boolean>();
+  checks.forEach(({ call, check }, i) => {
+    const result = data?.[i];
+    if (result?.status === "success") {
+      isShutdown.set(call, result.result === check.trueIsShutdown);
     }
+  });
 
-    const result = data?.[dataIdx];
-    dataIdx++;
+  const statuses: Record<string, ComponentStatus> = {};
+  const remainingCalls: Record<string, readonly EmergencyCall[]> = {};
 
-    if (!result || result.status === "failure") {
-      statuses[component.id] = "unknown";
-      continue;
-    }
+  for (const { id, calls } of chainComponents) {
+    const remaining = calls.filter((call) => !isShutdown.get(call));
+    const isPartial = remaining.length > 0 && remaining.length < calls.length;
 
-    const value = result.result as boolean;
-    const isShutdown = check.trueIsShutdown ? value : !value;
-    statuses[component.id] = isShutdown ? "disabled" : "active";
+    remainingCalls[id] = isPartial ? remaining : calls;
+    if (isPartial) statuses[id] = "partial";
+    else if (remaining.length === 0) statuses[id] = "disabled";
+    else statuses[id] = calls.some((call) => isShutdown.has(call)) ? "active" : "unknown";
   }
 
-  return { statuses, isLoading };
+  return { statuses, remainingCalls, isLoading };
 }
