@@ -11,19 +11,17 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { IconExternalLink, IconCheck, IconX } from "@tabler/icons-react";
+import { IconAlertTriangle, IconExternalLink, IconCheck, IconX } from "@tabler/icons-react";
 import type { EmergencyComponent, ChainId, MultisigOwner } from "@/generated/emergency";
 import { EMERGENCY_ADDRESSES } from "@/generated/emergency";
-import type { ShutdownResult } from "../hooks";
+import type { BatchOutcome } from "../hooks";
 
 interface BatchReviewModalProps {
   batchByOwner: Partial<Record<MultisigOwner, EmergencyComponent[]>>;
   chainId: ChainId;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSubmit: () => Promise<{
-    results: { owner: MultisigOwner; components: string[]; result: ShutdownResult }[];
-  }>;
+  onSubmit: () => Promise<BatchOutcome[]>;
   isPending: boolean;
 }
 
@@ -35,9 +33,7 @@ export function BatchReviewModal({
   onSubmit,
   isPending,
 }: BatchReviewModalProps) {
-  const [results, setResults] = useState<
-    { owner: MultisigOwner; components: string[]; result: ShutdownResult }[] | null
-  >(null);
+  const [outcomes, setOutcomes] = useState<BatchOutcome[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const addresses = EMERGENCY_ADDRESSES[chainId];
@@ -48,8 +44,7 @@ export function BatchReviewModal({
   const handleSubmit = async () => {
     try {
       setError(null);
-      const res = await onSubmit();
-      setResults(res.results);
+      setOutcomes(await onSubmit());
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unknown error");
     }
@@ -57,61 +52,98 @@ export function BatchReviewModal({
 
   const handleClose = (nextOpen: boolean) => {
     if (!nextOpen) {
-      setResults(null);
+      setOutcomes(null);
       setError(null);
     }
     onOpenChange(nextOpen);
   };
 
-  // Success state
-  if (results) {
+  // Outcome state
+  if (outcomes) {
+    const failedCount = outcomes.filter((o) => o.status === "failed").length;
+    const submittedCount = outcomes.length - failedCount;
+
+    let description = `${submittedCount} batch proposals have been submitted.`;
+    if (failedCount > 0) {
+      description = `${submittedCount} of ${outcomes.length} batch proposals submitted. Failed components are still selected for retry.`;
+    } else if (submittedCount === 1) {
+      description = "1 batch proposal has been submitted.";
+    }
+
     return (
       <AlertDialog open={open} onOpenChange={handleClose}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
-              <IconCheck className="size-4 text-green-500" />
-              Batch Proposals Submitted
+              {failedCount === 0 ? (
+                <>
+                  <IconCheck className="size-4 text-green-500" />
+                  Batch Proposals Submitted
+                </>
+              ) : (
+                <>
+                  <IconAlertTriangle className="size-4 text-destructive" />
+                  {submittedCount === 0 ? "Batch Proposals Failed" : "Batch Partially Submitted"}
+                </>
+              )}
             </AlertDialogTitle>
-            <AlertDialogDescription>
-              {results.length === 1
-                ? "1 batch proposal has been submitted."
-                : `${results.length} batch proposals have been submitted.`}
-            </AlertDialogDescription>
+            <AlertDialogDescription>{description}</AlertDialogDescription>
           </AlertDialogHeader>
 
-          <div className="space-y-3">
-            {results.map((r) => (
-              <div key={r.result.safeTxHash} className="rounded-md bg-muted p-3 space-y-2">
+          <div className="space-y-3 max-h-[60vh] overflow-y-auto">
+            {outcomes.map((o) => (
+              <div
+                key={o.owner}
+                data-testid={`batch-outcome-${o.owner}`}
+                className="rounded-md bg-muted p-3 space-y-2"
+              >
                 <div className="flex items-center justify-between">
-                  <Badge variant="outline">
-                    {r.owner === "emergency" ? "Emergency MS" : "DAO MS"}
-                  </Badge>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline">
+                      {o.owner === "emergency" ? "Emergency MS" : "DAO MS"}
+                    </Badge>
+                    <Badge variant={o.status === "failed" ? "destructive" : "secondary"}>
+                      {o.status === "failed" ? "Failed" : "Submitted"}
+                    </Badge>
+                  </div>
                   <span className="text-xs text-muted-foreground">
-                    {r.components.length} {r.components.length === 1 ? "component" : "components"}
+                    {o.components.length} {o.components.length === 1 ? "component" : "components"}
                   </span>
                 </div>
-                <p className="text-sm text-muted-foreground">{r.components.join(", ")}</p>
-                <div className="space-y-1">
-                  <p className="text-xs font-medium text-foreground">Safe TX Hash</p>
-                  <p className="text-xs text-muted-foreground font-mono break-all">
-                    {r.result.safeTxHash}
-                  </p>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => window.open(r.result.safeAppUrl, "_blank")}
-                >
-                  <IconExternalLink className="size-3.5" />
-                  Open in Safe App
-                </Button>
+                <p className="text-sm text-muted-foreground">
+                  {o.components.map((c) => c.name).join(", ")}
+                </p>
+                {o.status === "failed" ? (
+                  <p className="text-sm text-destructive break-words">{o.error}</p>
+                ) : (
+                  <>
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-foreground">Safe TX Hash</p>
+                      <p className="text-xs text-muted-foreground font-mono break-all">
+                        {o.result.safeTxHash}
+                      </p>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => window.open(o.result.safeAppUrl, "_blank")}
+                    >
+                      <IconExternalLink className="size-3.5" />
+                      Open in Safe App
+                    </Button>
+                  </>
+                )}
               </div>
             ))}
           </div>
 
           <AlertDialogFooter>
             <AlertDialogCancel size="lg">Close</AlertDialogCancel>
+            {failedCount > 0 && (
+              <Button size="lg" onClick={() => setOutcomes(null)}>
+                Review and Retry
+              </Button>
+            )}
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -202,7 +234,12 @@ export function BatchReviewModal({
           <AlertDialogCancel disabled={isPending} size="lg">
             Cancel
           </AlertDialogCancel>
-          <Button variant="destructive" size="lg" onClick={handleSubmit} disabled={isPending}>
+          <Button
+            variant="destructive"
+            size="lg"
+            onClick={handleSubmit}
+            disabled={isPending || allComponents.length === 0}
+          >
             {isPending
               ? "Submitting..."
               : `Submit ${ownerCount > 1 ? `${ownerCount} Proposals` : "Batch Proposal"}`}

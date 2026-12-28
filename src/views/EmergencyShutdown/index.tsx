@@ -118,11 +118,25 @@ export default function EmergencyShutdown() {
   };
 
   const handleBatchSubmit = async () => {
-    const result = await shutdownBatch(batchByOwner);
-    clearBatch();
-    const count = result.results.length;
-    toast.success(`${count} batch ${count === 1 ? "proposal" : "proposals"} submitted`);
-    return result;
+    const outcomes = await shutdownBatch(batchByOwner);
+    const submitted = outcomes.filter((o) => o.status === "submitted");
+    const failedCount = outcomes.length - submitted.length;
+
+    // Failed components stay selected so the signer can review and retry them.
+    removeFromBatch(...submitted.flatMap((o) => o.components.map((c) => c.id)));
+
+    if (failedCount === 0) {
+      toast.success(
+        `${submitted.length} batch ${submitted.length === 1 ? "proposal" : "proposals"} submitted`,
+      );
+    } else if (submitted.length === 0) {
+      toast.error(`${failedCount} batch ${failedCount === 1 ? "proposal" : "proposals"} failed`);
+    } else {
+      toast.warning(
+        `${submitted.length} of ${outcomes.length} batch proposals submitted, ${failedCount} failed`,
+      );
+    }
+    return outcomes;
   };
 
   const handleConfirm = async (component: EmergencyComponent) => {

@@ -7,6 +7,7 @@ import type { MetaTransactionData } from "@safe-global/types-kit";
 import Safe from "@safe-global/protocol-kit";
 import {
   EMERGENCY_ADDRESSES,
+  type ChainAddresses,
   type ChainId,
   type EmergencyComponent,
   type EmergencyCallArg,
@@ -38,14 +39,16 @@ const ABI_MAP: Record<string, Abi> = {
   bond_manager: bondManagerAbi as Abi,
 };
 
-export interface ShutdownResult {
+interface ShutdownResult {
   safeTxHash: string;
   safeAppUrl: string;
 }
 
-interface BatchShutdownResult {
-  results: { owner: MultisigOwner; components: string[]; result: ShutdownResult }[];
-}
+/** Outcome of the proposal submission to one Safe. */
+export type BatchOutcome = {
+  owner: MultisigOwner;
+  components: EmergencyComponent[];
+} & ({ status: "submitted"; result: ShutdownResult } | { status: "failed"; error: string });
 
 function resolveContractAddress(contractKey: string, chainId: ChainId): `0x${string}` {
   const addresses = EMERGENCY_ADDRESSES[chainId];
@@ -195,6 +198,23 @@ async function proposeSafeTransaction(
   return { safeTxHash, safeAppUrl };
 }
 
+/**
+ * Build the shutdown calls for a list of components and propose them to the
+ * Safe of their owner.
+ */
+async function proposeShutdown(
+  owner: MultisigOwner,
+  components: EmergencyComponent[],
+  senderAddress: `0x${string}`,
+  { chainId, multisigs }: ChainAddresses,
+): Promise<ShutdownResult> {
+  const safeAddress = multisigs[owner];
+  if (!safeAddress) throw new Error(`No ${owner} multisig address on chain ${chainId}`);
+
+  const transactions = await buildTransactions(components, chainId);
+  return proposeSafeTransaction(transactions, safeAddress, senderAddress, chainId);
+}
+
 export function useEmergencyShutdown() {
   const { address } = useAccount();
   const chainId = useChainId() as ChainId;
@@ -207,20 +227,7 @@ export function useEmergencyShutdown() {
       const addresses = EMERGENCY_ADDRESSES[chainId];
       if (!addresses) throw new Error(`No addresses for chain ${chainId}`);
 
-      const safeAddress =
-        component.owner === "emergency" ? addresses.multisigs.emergency : addresses.multisigs.dao;
-
-      if (!safeAddress)
-        throw new Error(`No ${component.owner} multisig address on chain ${chainId}`);
-
-      const transactions = await buildTransactions([component], chainId);
-      const result = await proposeSafeTransaction(
-        transactions,
-        safeAddress,
-        address as `0x${string}`,
-        chainId,
-      );
-
+      const result = await proposeShutdown(component.owner, [component], address, addresses);
       setLastResult(result);
       return result;
     },
@@ -229,7 +236,7 @@ export function useEmergencyShutdown() {
   const batchMutation = useMutation({
     mutationFn: async (
       grouped: Partial<Record<MultisigOwner, EmergencyComponent[]>>,
-    ): Promise<BatchShutdownResult> => {
+    ): Promise<BatchOutcome[]> => {
       if (!address) throw new Error("Wallet not connected");
 
       const addresses = EMERGENCY_ADDRESSES[chainId];
@@ -237,47 +244,21 @@ export function useEmergencyShutdown() {
 
       const entries = Object.entries(grouped) as [MultisigOwner, EmergencyComponent[]][];
 
-      const settled = await Promise.allSettled(
-        entries.map(async ([owner, ownerComponents]) => {
-          const safeAddress =
-            owner === "emergency" ? addresses.multisigs.emergency : addresses.multisigs.dao;
-
-          if (!safeAddress) throw new Error(`No ${owner} multisig address on chain ${chainId}`);
-
-          const transactions = await buildTransactions(ownerComponents, chainId);
-          const result = await proposeSafeTransaction(
-            transactions,
-            safeAddress,
-            address as `0x${string}`,
-            chainId,
-          );
-
-          return {
-            owner,
-            components: ownerComponents.map((c) => c.name),
-            result,
-          };
+      return Promise.all(
+        entries.map(async ([owner, components]): Promise<BatchOutcome> => {
+          try {
+            const result = await proposeShutdown(owner, components, address, addresses);
+            return { status: "submitted", owner, components, result };
+          } catch (e) {
+            return {
+              status: "failed",
+              owner,
+              components,
+              error: e instanceof Error ? e.message : String(e),
+            };
+          }
         }),
       );
-
-      const results: BatchShutdownResult["results"] = [];
-      const errors: string[] = [];
-
-      for (const outcome of settled) {
-        if (outcome.status === "fulfilled") {
-          results.push(outcome.value);
-        } else {
-          errors.push(
-            outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
-          );
-        }
-      }
-
-      if (errors.length > 0 && results.length === 0) {
-        throw new Error(errors.join("; "));
-      }
-
-      return { results };
     },
   });
 
