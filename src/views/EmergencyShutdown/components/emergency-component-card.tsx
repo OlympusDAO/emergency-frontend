@@ -219,7 +219,7 @@ export function EmergencyComponentCard({
                   <p className="text-sm font-medium text-foreground mb-1">Shutdown Actions</p>
                   <div className="flex flex-wrap gap-1">
                     {component.calls.map((call) => (
-                      <Badge key={call.signature} variant="secondary">
+                      <Badge key={`${call.contractKey}-${call.signature}`} variant="secondary">
                         {call.function}()
                       </Badge>
                     ))}

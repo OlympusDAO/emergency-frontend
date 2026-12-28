@@ -13,8 +13,8 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { IconAlertTriangle, IconExternalLink, IconCheck, IconX } from "@tabler/icons-react";
 import type { EmergencyComponent, ChainId, MultisigOwner } from "@/generated/emergency";
-import { EMERGENCY_ADDRESSES } from "@/generated/emergency";
-import { useShutdownCheck, type BatchOutcome } from "../hooks";
+import { CHAIN_ID_TO_NAME, EMERGENCY_ADDRESSES } from "@/generated/emergency";
+import { useLatest, useShutdownCheck, type BatchOutcome } from "../hooks";
 import { ShutdownWarnings } from "./shutdown-warnings.tsx";
 
 interface BatchReviewModalProps {
@@ -39,6 +39,7 @@ export function BatchReviewModal({
   const [outcomes, setOutcomes] = useState<BatchOutcome[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { warnings, isChecking, runCheck, resetCheck } = useShutdownCheck(chainId);
+  const isOpen = useLatest(open);
 
   const addresses = EMERGENCY_ADDRESSES[chainId];
   const allComponents = Object.values(batchByOwner).flat();
@@ -51,7 +52,9 @@ export function BatchReviewModal({
     resetCheck();
     try {
       setError(null);
-      setOutcomes(await onSubmit());
+      const res = await onSubmit();
+      // If the dialog was closed, the next review must not start with this outcome.
+      if (isOpen.current) setOutcomes(res);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unknown error");
     }
@@ -177,14 +180,15 @@ export function BatchReviewModal({
   // Review state
   return (
     <AlertDialog open={open} onOpenChange={handleClose}>
-      <AlertDialogContent>
+      <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <div className="flex items-start justify-between">
           <AlertDialogHeader className="flex-1">
             <AlertDialogTitle>Review Batch Shutdown</AlertDialogTitle>
             <AlertDialogDescription>
               You are about to propose {allComponents.length}{" "}
               {allComponents.length === 1 ? "component shutdown" : "component shutdowns"} (
-              {totalCalls} {totalCalls === 1 ? "call" : "calls"} total).
+              {totalCalls} {totalCalls === 1 ? "call" : "calls"} total) on{" "}
+              <span className="font-medium text-foreground">{CHAIN_ID_TO_NAME[chainId]}</span>.
               {ownerCount > 1 && " This will create a separate proposal for each Safe."} No
               component is shut down until its proposal has the required signatures and is executed.
             </AlertDialogDescription>
@@ -199,7 +203,10 @@ export function BatchReviewModal({
           </Button>
         </div>
 
-        <div className="space-y-4 max-h-[60vh] overflow-y-auto">
+        {/* Shrinks to keep the warnings and the buttons on screen. */}
+        <div
+          className={`space-y-4 overflow-y-auto ${warnings.length > 0 ? "max-h-[30vh]" : "max-h-[60vh]"}`}
+        >
           {(Object.entries(batchByOwner) as [MultisigOwner, EmergencyComponent[]][]).map(
             ([owner, components]) => {
               const safeAddress =
@@ -232,7 +239,7 @@ export function BatchReviewModal({
                       <div className="flex flex-wrap gap-1">
                         {component.calls.map((call) => (
                           <span
-                            key={call.signature}
+                            key={`${call.contractKey}-${call.signature}`}
                             className="rounded bg-background px-2 py-0.5 text-xs font-mono text-muted-foreground"
                           >
                             {call.signature}

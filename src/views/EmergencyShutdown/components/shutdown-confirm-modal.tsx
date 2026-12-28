@@ -11,9 +11,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import type { EmergencyComponent, ChainId } from "@/generated/emergency";
-import { EMERGENCY_ADDRESSES } from "@/generated/emergency";
+import { CHAIN_ID_TO_NAME, EMERGENCY_ADDRESSES } from "@/generated/emergency";
 import { IconExternalLink, IconCheck, IconX } from "@tabler/icons-react";
-import { useShutdownCheck } from "../hooks";
+import { useLatest, useShutdownCheck } from "../hooks";
 import { ShutdownWarnings } from "./shutdown-warnings.tsx";
 
 interface ShutdownConfirmModalProps {
@@ -39,6 +39,7 @@ export function ShutdownConfirmModal({
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { warnings, isChecking, runCheck, resetCheck } = useShutdownCheck(chainId);
+  const openId = useLatest(open ? component?.id : undefined);
 
   if (!component) return null;
 
@@ -48,12 +49,14 @@ export function ShutdownConfirmModal({
 
   const submit = async () => {
     resetCheck();
+    // The dialog can be closed or show another component by the time this ends.
+    const isStillOpen = () => openId.current === component.id;
     try {
       setError(null);
       const res = await onConfirm(component);
-      setResult(res);
+      if (isStillOpen()) setResult(res);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unknown error");
+      if (isStillOpen()) setError(e instanceof Error ? e.message : "Unknown error");
     }
   };
 
@@ -117,7 +120,7 @@ export function ShutdownConfirmModal({
   // Confirmation state
   return (
     <AlertDialog open={open} onOpenChange={handleClose}>
-      <AlertDialogContent>
+      <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <div className="flex items-start justify-between">
           <AlertDialogHeader className="flex-1">
             <AlertDialogTitle>Propose Emergency Shutdown</AlertDialogTitle>
@@ -145,6 +148,12 @@ export function ShutdownConfirmModal({
               <span className="text-sm font-medium text-foreground">{component.name}</span>
             </div>
             <div className="flex justify-between items-center">
+              <span className="text-sm text-muted-foreground">Network</span>
+              <span className="text-sm font-medium text-foreground">
+                {CHAIN_ID_TO_NAME[chainId]}
+              </span>
+            </div>
+            <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">Owner</span>
               <Badge
                 variant="outline"
@@ -165,7 +174,10 @@ export function ShutdownConfirmModal({
             <p className="text-base font-semibold mb-1">Transaction Details</p>
             <div className="space-y-1">
               {component.calls.map((call) => (
-                <div key={call.signature} className="rounded-md bg-muted p-2 text-sm font-mono">
+                <div
+                  key={`${call.contractKey}-${call.signature}`}
+                  className="rounded-md bg-muted p-2 text-sm font-mono"
+                >
                   {call.signature}
                 </div>
               ))}

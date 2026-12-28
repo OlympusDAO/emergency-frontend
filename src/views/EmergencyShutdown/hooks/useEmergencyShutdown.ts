@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useMutationState } from "@tanstack/react-query";
 import { useAccount, useChainId } from "wagmi";
+import { getConnectorClient } from "wagmi/actions";
 import type { Address } from "viem";
 import type { MetaTransactionData } from "@safe-global/types-kit";
-import Safe from "@safe-global/protocol-kit";
+import Safe, { type Eip1193Provider } from "@safe-global/protocol-kit";
 import {
   EMERGENCY_ADDRESSES,
   type ChainAddresses,
@@ -11,6 +12,7 @@ import {
   type EmergencyComponent,
   type MultisigOwner,
 } from "@/generated/emergency";
+import { config } from "@/config/wagmi";
 import { buildTransactions } from "../utils/buildTransactions.ts";
 import { createSafeApiKit, getSafeAppUrl } from "../utils/safeTransaction.ts";
 
@@ -34,14 +36,12 @@ async function proposeSafeTransaction(
   senderAddress: Address,
   chainId: ChainId,
 ): Promise<ShutdownResult> {
-  const provider = (window as any).ethereum;
-  if (!provider)
-    throw new Error(
-      "No browser wallet found. Proposals can only be signed with a browser extension wallet.",
-    );
+  // Throws if the connected wallet is on another network or no longer has this account.
+  const wallet = await getConnectorClient(config, { account: senderAddress, chainId });
 
   const protocolKit = await Safe.init({
-    provider: provider as string,
+    provider: wallet as Eip1193Provider,
+    signer: senderAddress,
     safeAddress,
   });
 
@@ -88,7 +88,15 @@ export function useEmergencyShutdown() {
   const chainId = useChainId() as ChainId;
   const [lastResult, setLastResult] = useState<ShutdownResult | null>(null);
 
+  // Read from the cache, because a mutation hook only tracks its last submission.
+  const mutationKey = ["propose-shutdown", chainId];
+  const pendingIds = useMutationState({
+    filters: { mutationKey, status: "pending" },
+    select: ({ state }) => (state.variables as EmergencyComponent).id,
+  });
+
   const mutation = useMutation({
+    mutationKey,
     mutationFn: async (component: EmergencyComponent): Promise<ShutdownResult> => {
       if (!address) throw new Error("Wallet not connected");
 
@@ -101,7 +109,11 @@ export function useEmergencyShutdown() {
     },
   });
 
+  const batchMutationKey = ["propose-batch-shutdown", chainId];
+  const isBatchPending = useIsMutating({ mutationKey: batchMutationKey }) > 0;
+
   const batchMutation = useMutation({
+    mutationKey: batchMutationKey,
     mutationFn: async (
       grouped: Partial<Record<MultisigOwner, EmergencyComponent[]>>,
     ): Promise<BatchOutcome[]> => {
@@ -132,7 +144,8 @@ export function useEmergencyShutdown() {
 
   return {
     shutdown: mutation.mutateAsync,
-    isPending: mutation.isPending,
+    /** IDs of the components whose proposals are being submitted. */
+    pendingIds,
     error: mutation.error,
     lastResult,
     reset: () => {
@@ -140,7 +153,7 @@ export function useEmergencyShutdown() {
       setLastResult(null);
     },
     shutdownBatch: batchMutation.mutateAsync,
-    isBatchPending: batchMutation.isPending,
+    isBatchPending,
     batchError: batchMutation.error,
   };
 }

@@ -3,4 +3,5 @@ export { useComponentStatus, type ComponentStatus } from "./useComponentStatus.t
 export { useEmergencyShutdown, type BatchOutcome } from "./useEmergencyShutdown.ts";
 export { usePendingProposals, type PendingProposal } from "./usePendingProposals.ts";
 export { useBatchQueue } from "./useBatchQueue.ts";
+export { useLatest } from "./useLatest.ts";
 export { useShutdownCheck } from "./useShutdownCheck.ts";

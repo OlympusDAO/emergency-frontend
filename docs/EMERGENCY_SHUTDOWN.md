@@ -244,27 +244,24 @@ All hooks are in `src/views/EmergencyShutdown/hooks/`.
 Checks whether the connected wallet is a signer on the Emergency and/or DAO multisigs.
 
 **How it works**:
-1. Creates a `SafeApiKit` instance with the API key
-2. Calls `apiKit.getSafeInfo(safeAddress)` for both Emergency MS and DAO MS
-3. Checks if the connected address is in the `owners` array
+1. Reads the owners of the Emergency MS and the DAO MS from two sources at once: `getOwners()` on-chain and `apiKit.getSafeInfo(safeAddress)`
+2. Uses whichever source answers first, so an outage of one does not lock signers out
+3. Checks if the connected address is in the owners
 
-A failed `getSafeInfo` call counts as "not a signer" for that Safe.
+If both sources fail, or neither answers within 10 seconds, the Safe is listed in `uncheckedSafes`. An address with no contract on the current chain has no signers, unless the Safe API returns owners for it.
 
 **Returns**:
 ```ts
 {
   isEmergencySigner: boolean;
   isDaoSigner: boolean;
-  emergencyThreshold: number;
-  emergencyOwnerCount: number;
-  daoThreshold: number;
-  daoOwnerCount: number;
+  uncheckedSafes: ("emergency" | "dao")[];
   isLoading: boolean;
-  error: Error | null;
+  retry: () => void; // reads the unchecked Safes again
 }
 ```
 
-**Caching**: `staleTime: Infinity` — fetches once per address/chain combination, no polling. Signer status rarely changes, so we avoid unnecessary Safe API requests.
+**Caching**: `staleTime: Infinity` — reads the owners once per Safe, no polling, because they rarely change. A failed read is not cached.
 
 ### `useComponentStatus`
 
@@ -313,7 +310,7 @@ Core mutation hook that builds and proposes a Safe transaction for shutting down
    - Resolves the correct ABI (with special handling for `withdrawLiquidity` → `ccip_lock_release_pool` ABI)
    - Resolves dynamic args on-chain (e.g., `pool_balance` reads `OHM.balanceOf(pool)`)
    - Encodes function data via viem's `encodeFunctionData`
-3. Initializes Safe Protocol Kit with the `window.ethereum` provider, so signing needs a browser extension wallet
+3. Initializes Safe Protocol Kit with the connected wallet and account, from wagmi's `getConnectorClient`. This throws if the wallet is on another network
 4. Creates a Safe transaction (auto-batches via MultiSend if multiple calls)
 5. Signs the transaction with the connected wallet
 6. Proposes the transaction to the Safe Transaction Service via API Kit
@@ -344,7 +341,7 @@ Only transactions with a single call are matched. Batches and components with se
 
 ### `useBatchQueue`
 
-Holds the components selected for a batch in React state. The selection is lost on page reload.
+Holds the components selected for a batch in React state. The selection is lost on page reload and on a network change.
 
 **Returns**: `batchQueue`, `batchByOwner` (the same components grouped by `"emergency"` / `"dao"`), `addToBatch`, `removeFromBatch` (takes one or more component IDs), `clearBatch` and `isInBatch`.
 
@@ -434,9 +431,10 @@ The dashboard implements a strict access gate — components are only visible to
 | State | What the user sees |
 |-------|-------------------|
 | Not connected | Full-screen "Access Restricted" message with Connect button |
-| Connected, loading | Skeleton loader while Safe API is queried |
-| Connected, not a signer (or the Safe API request failed) | Full-screen "Unauthorized" message |
-| Connected, signer | Full dashboard with components |
+| Connected, loading | Skeleton loader while the Safe owners are read |
+| Connected, owners could not be read | Full-screen "Access Check Failed" message with a "Try Again" button |
+| Connected, not a signer | Full-screen "Unauthorized" message |
+| Connected, signer | Full dashboard with components. If the owners of the other Safe could not be read, a warning with a "Try Again" button |
 
 **Signer permissions** determine which components a user can propose to shut down:
 
@@ -465,7 +463,7 @@ checkShutdowns() simulates the calls → on a warning: "Submit Anyway" or cancel
     │
     ├── 1. Resolve dynamic args if needed
     ├── 2. Encode call data (viem encodeFunctionData)
-    ├── 3. Safe.init() with window.ethereum
+    ├── 3. Safe.init() with the connected wallet (getConnectorClient)
     ├── 4. protocolKit.createTransaction({ transactions })
     ├── 5. protocolKit.getTransactionHash()
     ├── 6. protocolKit.signTransaction() → wallet popup
@@ -565,6 +563,7 @@ src/
     │   ├── useEmergencyShutdown.ts
     │   ├── usePendingProposals.ts
     │   ├── useBatchQueue.ts
+    │   ├── useLatest.ts
     │   ├── useShutdownCheck.ts
     │   └── index.ts
     └── utils/

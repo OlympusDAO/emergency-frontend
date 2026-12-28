@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createPublicClient, custom, encodeErrorResult, encodeFunctionData, parseAbi } from "viem";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  ContractFunctionZeroDataError,
+  createPublicClient,
+  custom,
+  encodeErrorResult,
+  encodeFunctionData,
+  parseAbi,
+} from "viem";
 
 import { EMERGENCY_ADDRESSES, EMERGENCY_COMPONENTS } from "@/generated/emergency";
 import EmergencyShutdown from "./index.tsx";
@@ -10,6 +17,13 @@ import { checkShutdowns } from "./utils";
 
 const mocks = vi.hoisted(() => ({
   user: "0x1111111111111111111111111111111111111111",
+  chainId: 1,
+  /** Reads the owners of a Safe on-chain. */
+  getOwners: vi.fn(),
+  /** Reads the owners of a Safe from the Safe API. */
+  getSafeInfo: vi.fn(),
+  safeInit: vi.fn(),
+  wallet: { request: vi.fn() },
   proposeTransaction: vi.fn(),
   /** Answers an `eth_call` simulation. Throws to simulate a revert or an outage. */
   ethCall: vi.fn(),
@@ -22,7 +36,11 @@ vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("@rainbow-me/rainbowkit", () => ({ ConnectButton: () => null }));
 vi.mock("@/config/wagmi", () => ({ config: {} }));
 vi.mock("wagmi/actions", () => ({
-  readContract: vi.fn(),
+  readContract: async (
+    _config: unknown,
+    { functionName, address }: { functionName: string; address: string },
+  ) => (functionName === "getOwners" ? mocks.getOwners(address) : undefined),
+  getConnectorClient: async () => mocks.wallet,
   // A real viem client, so that errors have the same shape as in production.
   call: (_config: unknown, params: { account: `0x${string}`; to: `0x${string}` }) =>
     createPublicClient({
@@ -30,7 +48,7 @@ vi.mock("wagmi/actions", () => ({
     }).call(params),
 }));
 vi.mock("wagmi", () => ({
-  useChainId: () => 1,
+  useChainId: () => mocks.chainId,
   useAccount: () => ({ address: mocks.user, isConnected: true }),
   useReadContracts: ({ contracts }: { contracts: { address: string }[] }) => ({
     data: contracts.map(({ address }) => {
@@ -42,19 +60,22 @@ vi.mock("wagmi", () => ({
 }));
 vi.mock("@safe-global/protocol-kit", () => ({
   default: {
-    init: async ({ safeAddress }: { safeAddress: string }) => ({
-      createTransaction: async (tx: unknown) => tx,
-      getTransactionHash: async () => `hash-${safeAddress}`,
-      signTransaction: async (tx: unknown) => ({
-        data: tx,
-        getSignature: () => ({ data: "0xsignature" }),
-      }),
-    }),
+    init: async (params: { safeAddress: string }) => {
+      mocks.safeInit(params);
+      return {
+        createTransaction: async (tx: unknown) => tx,
+        getTransactionHash: async () => `hash-${params.safeAddress}`,
+        signTransaction: async (tx: unknown) => ({
+          data: tx,
+          getSignature: () => ({ data: "0xsignature" }),
+        }),
+      };
+    },
   },
 }));
 vi.mock("@safe-global/api-kit", () => ({
   default: class {
-    getSafeInfo = async () => ({ threshold: 2, owners: [mocks.user] });
+    getSafeInfo = mocks.getSafeInfo;
     getPendingTransactions = async () => ({ results: [] });
     proposeTransaction = mocks.proposeTransaction;
   },
@@ -76,23 +97,33 @@ beforeEach(() => {
   });
   mocks.ethCall.mockReset().mockResolvedValue("0x");
   mocks.readStatus.mockReset();
-  vi.stubGlobal("ethereum", {});
+  mocks.chainId = 1;
+  mocks.getOwners.mockReset().mockResolvedValue([mocks.user]);
+  mocks.getSafeInfo.mockReset().mockResolvedValue({ owners: [mocks.user] });
 });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   vi.useRealTimers();
   cleanup();
-  vi.unstubAllGlobals();
 });
 
 function renderPage() {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+  const client = new QueryClient();
+  const page = () => (
+    <QueryClientProvider client={client}>
       <EmergencyShutdown />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const { rerender } = render(page());
+  switchNetwork = (chainId) => {
+    mocks.chainId = chainId;
+    rerender(page());
+  };
   return userEvent.setup();
 }
+
+let switchNetwork: (chainId: number) => void;
 
 const findCard = async (name: string) =>
   (await screen.findByText(name)).closest<HTMLElement>('[data-slot="card"]')!;
@@ -332,4 +363,196 @@ test("a component is Disabled only if every contract is confirmed off", async ()
   expect(
     within(off).getByRole<HTMLButtonElement>("button", { name: "Already Disabled" }).disabled,
   ).toBe(true);
+});
+
+/** Makes the next proposal wait until the returned function is called. */
+function holdNextProposal() {
+  let finish = () => {};
+  mocks.proposeTransaction.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  return () => finish();
+}
+
+async function openShutdownDialog(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(within(await findCard(name)).getByRole("button", { name: "Propose Shutdown" }));
+  return screen.findByRole("alertdialog");
+}
+
+test("a network switch clears the selection and closes the review", async () => {
+  await addToBatchAndReview(componentName("layerzero-bridge"));
+  expect((await screen.findByRole("alertdialog")).textContent).toContain("on mainnet");
+
+  switchNetwork(42161);
+  await findCard(componentName("layerzero-bridge"));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByText("Review Batch")).toBeNull();
+});
+
+test("a proposal that ends after its dialog closed does not claim another component", async () => {
+  const finishProposal = holdNextProposal();
+  const user = renderPage();
+  await openShutdownDialog(user, EMERGENCY_COMPONENT);
+  await user.click(screen.getByRole("button", { name: "Submit Shutdown Proposal" }));
+  await screen.findByRole("button", { name: "Submitting..." });
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+  const dialog = await openShutdownDialog(user, DAO_COMPONENT);
+  expect(dialog.textContent).toContain("Networkmainnet");
+  finishProposal();
+  await waitFor(() =>
+    expect(mocks.toast.success).toHaveBeenCalledWith(
+      `Shutdown proposal submitted for ${EMERGENCY_COMPONENT}`,
+    ),
+  );
+  expect(screen.queryByText("Proposal Submitted")).toBeNull();
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Submit Shutdown Proposal" }).disabled,
+  ).toBe(false);
+});
+
+test("a component stays pending while another component is submitted", async () => {
+  const finishFirst = holdNextProposal();
+  const finishSecond = holdNextProposal();
+  const user = renderPage();
+  for (const name of [EMERGENCY_COMPONENT, DAO_COMPONENT]) {
+    await openShutdownDialog(user, name);
+    await user.click(screen.getByRole("button", { name: "Submit Shutdown Proposal" }));
+    await screen.findByRole("button", { name: "Submitting..." });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  }
+
+  await openShutdownDialog(user, EMERGENCY_COMPONENT);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Submitting..." }).disabled).toBe(
+    true,
+  );
+
+  finishFirst();
+  finishSecond();
+  await screen.findByText("Proposal Submitted");
+});
+
+test("a batch that ends after its dialog closed does not replace the next review", async () => {
+  const finishProposal = holdNextProposal();
+  const user = await addToBatchAndReview(EMERGENCY_COMPONENT);
+  await user.click(await screen.findByRole("button", { name: "Submit Batch Proposal" }));
+  await screen.findByRole("button", { name: "Submitting..." });
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  finishProposal();
+  await waitFor(() => expect(mocks.toast.success).toHaveBeenCalled());
+
+  const card = await findCard(DAO_COMPONENT);
+  await user.click(within(card).getByRole("button", { name: "Add to Batch" }));
+  await user.click(screen.getByRole("button", { name: "Review Batch" }));
+  const review = await screen.findByRole("alertdialog");
+  expect(review.textContent).toContain("Review Batch Shutdown");
+  expect(review.textContent).toContain(DAO_COMPONENT);
+});
+
+test("signs with the connected wallet and account", async () => {
+  await submitBothSafes();
+  await screen.findByText("Batch Proposals Submitted");
+  expect(mocks.safeInit).toHaveBeenCalledTimes(2);
+  for (const [params] of mocks.safeInit.mock.calls) {
+    expect(params).toMatchObject({ provider: mocks.wallet, signer: mocks.user });
+  }
+});
+
+test.each([
+  ["Safe API", mocks.getSafeInfo],
+  ["network", mocks.getOwners],
+])("an outage of the %s alone does not lock signers out", async (_, source) => {
+  source.mockRejectedValue(new Error("unavailable"));
+  renderPage();
+  await findCard(EMERGENCY_COMPONENT);
+  expect(screen.queryByText("Signer Check Incomplete")).toBeNull();
+});
+
+test("a failed signer check is not shown as unauthorized and can be retried", async () => {
+  mocks.getOwners.mockRejectedValue(new Error("unavailable"));
+  mocks.getSafeInfo.mockRejectedValue(new Error("unavailable"));
+  const user = renderPage();
+  await screen.findByText("Access Check Failed");
+  expect(screen.queryByText("Unauthorized")).toBeNull();
+
+  mocks.getOwners.mockResolvedValue([mocks.user]);
+  await user.click(screen.getByRole("button", { name: "Try Again" }));
+  await findCard(EMERGENCY_COMPONENT);
+});
+
+test("an offline signer check is not shown as unauthorized", async () => {
+  onlineManager.setOnline(false);
+  mocks.getOwners.mockRejectedValue(new Error("offline"));
+  mocks.getSafeInfo.mockRejectedValue(new Error("offline"));
+  renderPage();
+  await screen.findByText("Access Check Failed");
+});
+
+test("an empty RPC answer does not override the owners from the Safe API", async () => {
+  mocks.getOwners.mockRejectedValue(
+    new ContractFunctionZeroDataError({ functionName: "getOwners" }),
+  );
+  mocks.getSafeInfo.mockImplementation(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return { owners: [mocks.user] };
+  });
+  renderPage();
+  await findCard(EMERGENCY_COMPONENT);
+});
+
+test("a signer check that hangs ends in a retry instead of loading forever", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  mocks.getOwners.mockReturnValue(new Promise(() => {}));
+  mocks.getSafeInfo.mockRejectedValue(new Error("unavailable"));
+  renderPage();
+  await vi.advanceTimersByTimeAsync(10_000);
+  await screen.findByText("Access Check Failed");
+});
+
+test("a failed check of one Safe keeps the other Safe usable", async () => {
+  const onlyEmergency = async (safe: string) => {
+    if (safe === DAO_SAFE) throw new Error("unavailable");
+    return [mocks.user];
+  };
+  mocks.getOwners.mockImplementation(onlyEmergency);
+  mocks.getSafeInfo.mockImplementation(async (safe) => ({ owners: await onlyEmergency(safe) }));
+  renderPage();
+
+  const canPropose = async (name: string) =>
+    !within(await findCard(name)).getByRole<HTMLButtonElement>("button", {
+      name: "Propose Shutdown",
+    }).disabled;
+  expect(await canPropose(EMERGENCY_COMPONENT)).toBe(true);
+  expect(await canPropose(DAO_COMPONENT)).toBe(false);
+  expect(screen.getByText(/could not read the signers of the DAO MS/)).toBeTruthy();
+});
+
+test("a wallet that is on neither Safe is unauthorized", async () => {
+  // The Safe address can have no contract on a chain, which means no signers.
+  mocks.getOwners.mockRejectedValue(
+    new ContractFunctionZeroDataError({ functionName: "getOwners" }),
+  );
+  mocks.getSafeInfo.mockRejectedValue(new Error("Not Found"));
+  renderPage();
+  await screen.findByText("Unauthorized");
+});
+
+test("components with several calls to the same function have unique keys", async () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  const user = await addToBatchAndReview(DAO_COMPONENT);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  await openShutdownDialog(user, DAO_COMPONENT);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  await user.click(await findCard(DAO_COMPONENT));
+
+  const messages = consoleError.mock.calls.map(([message]) => String(message));
+  consoleError.mockRestore();
+  expect(messages.filter((m) => m.includes("same key"))).toEqual([]);
 });
