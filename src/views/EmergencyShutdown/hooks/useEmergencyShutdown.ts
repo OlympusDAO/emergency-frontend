@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useAccount, useChainId } from "wagmi";
-import { encodeFunctionData, type Abi } from "viem";
+import { encodeFunctionData, type Abi, type Address } from "viem";
 import { readContract } from "wagmi/actions";
 import type { MetaTransactionData } from "@safe-global/types-kit";
 import Safe from "@safe-global/protocol-kit";
@@ -164,7 +164,7 @@ async function buildTransactions(
 async function proposeSafeTransaction(
   transactions: MetaTransactionData[],
   safeAddress: `0x${string}`,
-  senderAddress: `0x${string}`,
+  senderAddress: Address,
   chainId: ChainId,
 ): Promise<ShutdownResult> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -204,7 +204,7 @@ async function proposeSafeTransaction(
 async function proposeShutdown(
   owner: MultisigOwner,
   components: EmergencyComponent[],
-  senderAddress: `0x${string}`,
+  senderAddress: Address,
   { chainId, multisigs }: ChainAddresses,
 ): Promise<ShutdownResult> {
   const safeAddress = multisigs[owner];
