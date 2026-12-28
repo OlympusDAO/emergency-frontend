@@ -74,7 +74,7 @@ const erc20BalanceOfAbi = [
  * Resolve a dynamic arg value at runtime.
  *
  * - `pool_balance`: reads the OHM balance of the token pool contract
- * - `external.tokens.*`: resolves token addresses from chain config
+ * - `external.tokens.*`: resolves a comma-separated list to token addresses
  * - Static values pass through as-is
  */
 async function resolveDynamicArg(
@@ -108,13 +108,12 @@ async function resolveDynamicArg(
   }
 
   // external.tokens.X,external.tokens.Y → resolve token addresses from config
-  if (arg.envKey.includes("external.tokens.")) {
-    // These token addresses are not in our config — they need to be hardcoded
-    // or resolved from an on-chain registry. For now, throw a clear error.
-    throw new Error(
-      `Dynamic token resolution for "${arg.envKey}" is not yet supported. ` +
-        `This component requires manual token address configuration.`,
-    );
+  if (arg.envKey.startsWith("external.tokens.")) {
+    return arg.envKey.split(",").map((key) => {
+      const token = addresses.tokens[key.replace("external.tokens.", "")];
+      if (!token) throw new Error(`No address for ${key} on chain ${chainId}`);
+      return token;
+    });
   }
 
   throw new Error(`Unknown dynamic envKey: ${arg.envKey}`);

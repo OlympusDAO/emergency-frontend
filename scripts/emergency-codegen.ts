@@ -1,17 +1,20 @@
 /**
  * Emergency Shutdown Codegen Script
  *
- * Fetches emergency-config.json and emergency-abis.json from the olympus-v3 repo
- * and generates TypeScript files for the frontend.
+ * Fetches emergency-config.json, emergency-abis.json and env.json from the
+ * olympus-v3 repo and generates TypeScript files for the frontend.
  *
  * Usage: pnpm codegen:emergency
  */
 
 import fs from "node:fs";
 import path from "node:path";
+import { getAddress, isAddress, zeroAddress } from "viem";
 
-const BASE_URL =
-  "https://raw.githubusercontent.com/OlympusDAO/olympus-v3/master/documentation/emergency";
+const REPO_URL = "https://raw.githubusercontent.com/OlympusDAO/olympus-v3/master";
+const BASE_URL = `${REPO_URL}/documentation/emergency`;
+const ENV_URL = `${REPO_URL}/src/scripts/env.json`;
+const TOKEN_KEY_PREFIX = "external.tokens.";
 
 const OUTPUT_DIR = path.resolve("src/generated/emergency");
 
@@ -79,6 +82,45 @@ interface EmergencyConfig {
 
 type AbiMap = Record<string, unknown[]>;
 
+interface EnvConfig {
+  current: Record<string, { external?: { tokens?: Record<string, string> } } | undefined>;
+}
+
+type TokensByChain = Record<string, Record<string, string>>;
+
+// ── Token resolution ───────────────────────────────────────────────────────
+
+/**
+ * Resolves the `external.tokens.*` env keys that the components on each chain
+ * use. Throws if a token is missing, because its shutdown call cannot be built.
+ */
+function resolveTokens(config: EmergencyConfig, env: EnvConfig): TokensByChain {
+  const tokensByChain: TokensByChain = {};
+
+  for (const chainName of Object.keys(config.chains)) {
+    const tokens: Record<string, string> = {};
+    const envKeys = config.components
+      .filter((c) => c.availableOn.includes(chainName))
+      .flatMap((c) => c.calls)
+      .flatMap((call) => call.args)
+      .flatMap((arg) => arg.envKey?.split(",") ?? [])
+      .filter((key) => key.startsWith(TOKEN_KEY_PREFIX));
+
+    for (const key of envKeys) {
+      const symbol = key.slice(TOKEN_KEY_PREFIX.length);
+      const address = env.current[chainName]?.external?.tokens?.[symbol];
+      if (!address || !isAddress(address, { strict: false }) || address === zeroAddress) {
+        throw new Error(`No address for ${key} on ${chainName} in env.json`);
+      }
+      // viem rejects a mixed-case address with a bad checksum when it encodes the call.
+      tokens[symbol] = getAddress(address);
+    }
+    tokensByChain[chainName] = tokens;
+  }
+
+  return tokensByChain;
+}
+
 // ── Generators ─────────────────────────────────────────────────────────────
 
 function generateTypes(): string {
@@ -136,6 +178,7 @@ export interface ChainAddresses {
   readonly chainId: ChainId;
   readonly contracts: Readonly<Record<string, \`0x\${string}\`>>;
   readonly multisigs: Readonly<Partial<Record<MultisigOwner, \`0x\${string}\`>>>;
+  readonly tokens: Readonly<Record<string, \`0x\${string}\`>>;
 }
 `;
 }
@@ -171,7 +214,7 @@ export const EMERGENCY_COMPONENTS: readonly EmergencyComponent[] = ${JSON.string
 `;
 }
 
-function generateAddresses(config: EmergencyConfig): string {
+function generateAddresses(config: EmergencyConfig, tokensByChain: TokensByChain): string {
   const chainIdToName: Record<number, string> = {};
   const chainNameToId: Record<string, number> = {};
   const addresses: Record<string, unknown> = {};
@@ -183,6 +226,7 @@ function generateAddresses(config: EmergencyConfig): string {
       chainId: chain.chainId,
       contracts: chain.contracts,
       multisigs: chain.multisigs,
+      tokens: tokensByChain[chainName],
     };
   }
 
@@ -246,10 +290,12 @@ ${abiExports}
 async function main() {
   console.log("Emergency Codegen: Starting...\n");
 
-  const [config, abis] = await Promise.all([
+  const [config, abis, env] = await Promise.all([
     fetchJSON<EmergencyConfig>(`${BASE_URL}/emergency-config.json`),
     fetchJSON<AbiMap>(`${BASE_URL}/emergency-abis.json`),
+    fetchJSON<EnvConfig>(ENV_URL),
   ]);
+  const tokensByChain = resolveTokens(config, env);
 
   // Clean & create output dirs
   if (fs.existsSync(OUTPUT_DIR)) {
@@ -266,7 +312,7 @@ async function main() {
   console.log(`  ✓ components.ts (${config.components.length} components)`);
 
   // Generate addresses.ts
-  fs.writeFileSync(path.join(OUTPUT_DIR, "addresses.ts"), generateAddresses(config));
+  fs.writeFileSync(path.join(OUTPUT_DIR, "addresses.ts"), generateAddresses(config, tokensByChain));
   console.log(`  ✓ addresses.ts (${Object.keys(config.chains).length} chains)`);
 
   // Generate ABI files

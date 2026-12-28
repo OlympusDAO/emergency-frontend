@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { encodeFunctionData, parseAbi } from "viem";
 
 import { EMERGENCY_ADDRESSES, EMERGENCY_COMPONENTS } from "@/generated/emergency";
 import EmergencyShutdown from "./index.tsx";
@@ -137,4 +138,28 @@ test("total success clears the selection and offers no retry", async () => {
   expect(mocks.toast.success).toHaveBeenCalledWith("2 batch proposals submitted");
   expect(screen.queryByRole("button", { name: "Review and Retry" })).toBeNull();
   expect(screen.queryByText("Review Batch")).toBeNull();
+});
+
+test("Yield Repurchase Facility shutdown sends USDS and sUSDS to the treasury", async () => {
+  const user = await addToBatchAndReview(componentName("yield-repurchase-facility"));
+  await user.click(await screen.findByRole("button", { name: "Submit Batch Proposal" }));
+
+  await screen.findByText("Batch Proposals Submitted");
+  expect(proposedSafes()).toEqual([DAO_SAFE]);
+  const [{ safeTransactionData }] = mocks.proposeTransaction.mock.calls[0];
+  expect(safeTransactionData.transactions).toEqual([
+    {
+      to: EMERGENCY_ADDRESSES[1].contracts.YieldRepurchaseFacility,
+      value: "0",
+      data: encodeFunctionData({
+        abi: parseAbi(["function shutdown(address[] tokensToTransfer)"]),
+        args: [
+          [
+            "0xdC035D45d973E3EC169d2276DDab16f1e407384F", // USDS
+            "0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD", // sUSDS
+          ],
+        ],
+      }),
+    },
+  ]);
 });

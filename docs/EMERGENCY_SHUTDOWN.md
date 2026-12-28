@@ -113,12 +113,13 @@ The frontend is a single-page app with one route (`/emergency`). The data pipeli
 **Script**: `scripts/emergency-codegen.ts`
 **Command**: `pnpm codegen:emergency`
 
-The codegen script fetches two JSON files from the `olympus-v3` repository:
+The codegen script fetches three JSON files from the `olympus-v3` repository:
 
 | File | Description |
 |------|-------------|
 | `emergency-config.json` | Components, chains, contract addresses, shutdown calls |
 | `emergency-abis.json` | Minimal ABIs for each contract (only emergency-relevant functions) |
+| `src/scripts/env.json` | Token addresses for the `external.tokens.*` env keys that components use |
 
 It then generates TypeScript files into `src/generated/emergency/`.
 
@@ -291,7 +292,7 @@ Some components have args with `value: "dynamic"` and an `envKey` that describes
 | `envKey` | Resolution |
 |----------|------------|
 | `pool_balance` | Reads `OHM.balanceOf(tokenPoolContract)` on-chain |
-| `external.tokens.*` | Not yet supported — throws a clear error |
+| `external.tokens.*` | Looks up each comma-separated token in `EMERGENCY_ADDRESSES[chainId].tokens` |
 
 ---
 
@@ -445,7 +446,6 @@ src/
 
 ## Known Limitations
 
-- **Dynamic token resolution (`external.tokens.*`)**: Some components have call args that reference external token addresses. These are not yet resolved automatically — the hook throws a descriptive error if encountered. Requires manual token address configuration or an on-chain registry.
 - **`withdrawLiquidity` ABI override**: The config specifies `abi: "periphery_enabler"` for `withdrawLiquidity`, but this function exists on the `ccip_lock_release_pool` contract. The `useEmergencyShutdown` hook has a runtime override to use the correct ABI.
 - **Codegen source URL**: Currently points to the `CallistoDAO` fork. Update `BASE_URL` in `scripts/emergency-codegen.ts` to `OlympusDAO` once the upstream PR merges.
 - **Node.js polyfills**: `@safe-global/protocol-kit` uses Node.js built-ins (`Buffer`, `stream`, etc.). The `vite-plugin-node-polyfills` plugin is required in `vite.config.ts` to shim these for the browser.

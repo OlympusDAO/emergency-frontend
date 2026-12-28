@@ -52,6 +52,10 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
       dao: "0x245cc372C84B3645Bf0Ffe6538620B04a217988B",
       emergency: "0xa8A6ff2606b24F61AFA986381D8991DFcCCd2D55",
     },
+    tokens: {
+      USDS: "0xdC035D45d973E3EC169d2276DDab16f1e407384F",
+      sUSDS: "0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD",
+    },
   },
   "10": {
     chainId: 10,
@@ -63,6 +67,7 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
       dao: "0x559a14a2219Ae81f9a9f857CF31407de2b07F36c",
       emergency: "0x0000000000000000000000000000000000000000",
     },
+    tokens: {},
   },
   "8453": {
     chainId: 8453,
@@ -74,6 +79,7 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
       dao: "0x18a390bD45bCc92652b9A91AD51Aed7f1c1358f5",
       emergency: "0x18a390bD45bCc92652b9A91AD51Aed7f1c1358f5",
     },
+    tokens: {},
   },
   "42161": {
     chainId: 42161,
@@ -85,6 +91,7 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
       dao: "0x012BBf0481b97170577745D2167ee14f63E2aD4C",
       emergency: "0x0000000000000000000000000000000000000000",
     },
+    tokens: {},
   },
   "80094": {
     chainId: 80094,
@@ -99,6 +106,7 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
       dao: "0x91494D1BC2286343D51c55E46AE80C9356D099b5",
       emergency: "0xa5ea62894027D981D34BB99A04BD36B818b2Aaf0",
     },
+    tokens: {},
   },
   "11155111": {
     chainId: 11155111,
@@ -129,6 +137,10 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
     multisigs: {
       dao: "0x1A5309F208f161a393E8b5A253de8Ab894A67188",
       emergency: "0x81E6E5Ba12a11ceed3E8BfE825B56ae9b7260691",
+    },
+    tokens: {
+      USDS: "0xDd668BdDb4241F4fAFBB0BC0d75b49EbEE88B4FC",
+      sUSDS: "0x74Ca575601aa47a1aa44bD6786F3C0be36afA079",
     },
   },
 } as Record<ChainId, ChainAddresses>;
