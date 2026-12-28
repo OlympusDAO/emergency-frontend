@@ -82,7 +82,7 @@ pnpm preview
 pnpm test
 ```
 
-Runs Vitest once in a jsdom environment (`vitest.config.ts`). It picks up `src/**/*.test.{ts,tsx}`. The tests in `batch-submission.test.tsx` cover the [batch flow](#batch-flow), the [pre-signing check](#checkshutdownscomponents-chainid), partly disabled components and the Yield Repurchase Facility calldata. wagmi and the Safe SDKs are mocked, so the tests need no wallet, network or API key.
+Runs Vitest once in a jsdom environment (`vitest.config.ts`). It picks up `src/**/*.test.{ts,tsx}`. The tests in `batch-submission.test.tsx` cover the [batch flow](#batch-flow), the [pre-signing check](#checkshutdownscomponents-chainid), partly disabled components, [pending proposals and the queue position](#queue-position) and the Yield Repurchase Facility calldata. wagmi and the Safe SDKs are mocked, so the tests need no wallet, network or API key.
 
 ---
 
@@ -137,6 +137,14 @@ It then generates TypeScript files into `src/generated/emergency/`.
 
 Codegen throws if `env.json` has no valid address for a token that a component uses on one of its chains.
 
+### Excluded components
+
+Codegen leaves out every component that uses a function in `EXCLUDED_FUNCTIONS`. The match is on the function, because upstream can keep the ID of a component when it replaces its calls.
+
+| Function | Reason |
+|----------|--------|
+| `withdrawLiquidity` | Withdraws the liquidity of the CCIP pool (`ccip-token-pool-mainnet`). An emergency only needs the routes to stop, which `CCIPTokenPoolConfig.disableAllChains` does. The dashboard offers that call once the upstream config has it |
+
 ### Source URLs
 
 All three files come from the `master` branch of `OlympusDAO/olympus-v3`:
@@ -189,7 +197,7 @@ Defines the core types used throughout the app:
 
 ### `components.ts`
 
-Exports `EMERGENCY_COMPONENTS` — a readonly array of all 19 emergency components. Each component defines:
+Exports `EMERGENCY_COMPONENTS` — a readonly array of the 18 emergency components that the dashboard offers. Each component defines:
 
 - Which chains it's available on (`availableOn`)
 - Which multisig owns it (`owner`: `"emergency"` or `"dao"`)
@@ -292,11 +300,13 @@ The status of a component combines its calls:
 | `active` | At least one call is confirmed not in effect, and none is confirmed in effect |
 | `partial` | Some calls are in effect, but not all are confirmed |
 | `disabled` | Every call is confirmed in effect |
-| `unknown` | No call could be checked, because the reads failed or the ABI key has no check. This is always the case for CCIP Token Pool (Mainnet), which uses `ccip_lock_release_pool` |
+| `unknown` | No call could be checked, because the reads failed or the ABI key has no check. |
 
 If the status is `partial`, `remainingCalls` leaves out the calls that are already in effect, and the dialogs propose only the others. Some contracts revert when they are disabled twice, which would take the whole proposal down.
 
-**Returns**: `{ statuses: Record<string, "active" | "partial" | "disabled" | "unknown">, remainingCalls: Record<string, readonly EmergencyCall[]>, isLoading: boolean }`
+`completedCalls` holds the calls that are confirmed in effect.
+
+**Returns**: `{ statuses: Record<string, "active" | "partial" | "disabled" | "unknown">, remainingCalls: Record<string, readonly EmergencyCall[]>, completedCalls: Record<string, readonly EmergencyCall[]>, isLoading: boolean }`
 
 **Caching**: `refetchInterval: 30s`, `staleTime: 10s` — on-chain status can change, so we poll.
 
@@ -307,14 +317,15 @@ Core mutation hook that builds and proposes a Safe transaction for shutting down
 **Flow**:
 1. Determines which Safe (Emergency MS or DAO MS) based on `component.owner`
 2. For each call in `component.calls`:
-   - Resolves the correct ABI (with special handling for `withdrawLiquidity` → `ccip_lock_release_pool` ABI)
-   - Resolves dynamic args on-chain (e.g., `pool_balance` reads `OHM.balanceOf(pool)`)
+   - Looks up the ABI by its key
+   - Resolves dynamic args (e.g., token symbols to addresses)
    - Encodes function data via viem's `encodeFunctionData`
 3. Initializes Safe Protocol Kit with the connected wallet and account, from wagmi's `getConnectorClient`. This throws if the wallet is on another network
-4. Creates a Safe transaction (auto-batches via MultiSend if multiple calls)
+4. Creates a Safe transaction (auto-batches via MultiSend if multiple calls). It takes the next nonce, or the first free nonce if the signer chose the end of the queue (see [Queue position](#queue-position))
 5. Signs the transaction with the connected wallet
 6. Proposes the transaction to the Safe Transaction Service via API Kit
-7. Returns the Safe TX hash and a link to the Safe App
+7. Reads the Safe queues again, so the card shows the new proposal
+8. Returns the Safe TX hash and a link to the Safe App
 
 **Dynamic arg resolution**:
 
@@ -322,22 +333,31 @@ Some components have args with `value: "dynamic"` and an `envKey` that describes
 
 | `envKey` | Resolution |
 |----------|------------|
-| `pool_balance` | Reads `OHM.balanceOf(tokenPoolContract)` on-chain |
 | `external.tokens.*` | Looks up each comma-separated token in `EMERGENCY_ADDRESSES[chainId].tokens` |
 
 ### `usePendingProposals`
 
-Finds shutdown proposals that already wait in the Emergency MS and DAO MS queues on the current chain.
+Reads the transaction queues of the Emergency MS and the DAO MS on the current chain, and finds the shutdown proposals in them. It takes the `remainingCalls` and `completedCalls` from `useComponentStatus`.
 
-**How it works**:
-1. Calls `apiKit.getPendingTransactions(safeAddress)` for both Safes
-2. Matches each transaction to a component by target contract and function selector of the component's first call
+**How it works**, for each Safe:
+1. Reads the next nonce on-chain, or from the Safe API if the RPC does not answer within 5 seconds
+2. Calls `apiKit.getPendingTransactions(safeAddress)` for the transactions from that nonce on, lowest nonce first
+3. Collects the calls of each transaction. A batch is decoded from its MultiSend calldata, but only if it goes to an official Safe MultiSend contract. Other delegatecalls are ignored
+4. Matches a transaction to a component if it holds every call that the component still needs, with the same target and the same full calldata. A call that enables the component again does not match
+5. Sets `mayFail` if the transaction repeats a call that is already in effect, for any component of that Safe. Some contracts revert when they are disabled twice, and that reverts the whole batch. Others accept it, so the proposal still counts as pending
 
-Only transactions with a single call are matched. Batches and components with several calls go through MultiSend, so their proposals are not detected. Call arguments are not compared.
+If several transactions match, the one with the lowest nonce counts, but one without `mayFail` goes first. Only the first page of the Safe API (100 transactions) is read.
 
-**Returns**: `{ pendingProposals: Record<string, { confirmations, threshold, safeAppUrl }>, isLoading: boolean }`
+**Returns**:
+```ts
+{
+  pendingProposals: Record<string, { nonce, confirmations, threshold, safeAppUrl, mayFail }>;
+  queues: Partial<Record<"emergency" | "dao", SafeQueue>>; // "loading", "failed", or "ready" with the conflicts at the next nonce
+  refresh: () => void; // reads the queues again
+}
+```
 
-**Caching**: `refetchInterval: 60s`, `staleTime: 30s`.
+**Caching**: `refetchInterval: 60s`, `staleTime: 30s`. The queues are also read again when a dialog opens and after a submission. If a read fails, the last known queue stays.
 
 ### `useBatchQueue`
 
@@ -396,7 +416,7 @@ Card component for each emergency component. Displays:
 - Description text
 - "Propose Shutdown" button — enabled only if the user is a signer for the component's owner and the status is not Disabled
 - "Add to Batch" / "Remove from Batch" button — shown under the same conditions
-- If a pending proposal is found: its confirmation count, and a link to it in the Safe App instead of the two buttons
+- If a pending proposal is found: its confirmation count, as a link to it in the Safe App. If the proposal may fail, the badge is red and a note tells signers to simulate it before they sign. The buttons stay available
 
 A click on the card expands it to show:
 
@@ -410,6 +430,10 @@ Two-state modal using AlertDialog:
 
 1. **Confirmation state**: Shows component info, target Safe address, transaction details (function signatures), shutdown criteria, and a red "Submit Shutdown Proposal" button. If the pre-signing check finds a problem, it shows a warning and the button changes to "Submit Anyway"
 2. **Success state**: Shows the Safe TX hash and a button to open the Safe App where other signers can review and co-sign
+
+### `queue-notice.tsx`
+
+Shown in both dialogs if a queued transaction already uses the next nonce of the Safe. Names the shutdowns among those transactions and offers the [queue position](#queue-position). If the queue cannot be read, it says so and does not block the submission.
 
 ### `batch-bar.tsx`
 
@@ -464,7 +488,7 @@ checkShutdowns() simulates the calls → on a warning: "Submit Anyway" or cancel
     ├── 1. Resolve dynamic args if needed
     ├── 2. Encode call data (viem encodeFunctionData)
     ├── 3. Safe.init() with the connected wallet (getConnectorClient)
-    ├── 4. protocolKit.createTransaction({ transactions })
+    ├── 4. protocolKit.createTransaction({ transactions, options: { nonce } })
     ├── 5. protocolKit.getTransactionHash()
     ├── 6. protocolKit.signTransaction() → wallet popup
     ├── 7. apiKit.proposeTransaction() → Safe TX Service
@@ -479,6 +503,23 @@ User clicks "Open in Safe App" → other signers co-sign → execute
 The Safe Transaction Service API key (`VITE_OLYMPUS_SAFE_API_KEY`) is passed to `SafeApiKit` in the constructor. The API key is required: without it, the constructor throws.
 
 A submitted proposal does not shut anything down. The component stays as it is until the proposal has the required signatures and is executed.
+
+### Queue position
+
+A Safe executes its transactions in nonce order, and each nonce only once. If a queued transaction already has the next nonce, the dialog warns the signer and offers two positions:
+
+| Option | Nonce | Effect |
+|--------|-------|--------|
+| Execute first (default) | The next nonce | Does not wait for the queue. Once the proposal executes, the queued transactions with the same nonce can no longer execute |
+| Add to end of queue | The first nonce after the queue | Cancels nothing, but the proposal waits until all the transactions before it have executed |
+
+Two shutdowns that are proposed one after the other to the same Safe also take the same nonce by default, so only one of them can execute. To shut down several components, use a [batch](#batch-flow), or add the second proposal to the end of the queue.
+
+In a batch, each Safe has its own choice.
+
+If a conflict first shows up while the pre-signing check runs, the dialog does not submit. It shows the options, and the signer submits again.
+
+A proposal that is still being submitted is not in the queue yet. The dialogs warn about it, because another proposal to the same Safe can take the same nonce, also at the end of the queue.
 
 ---
 
@@ -555,6 +596,7 @@ src/
     │   ├── shutdown-confirm-modal.tsx
     │   ├── batch-bar.tsx
     │   ├── batch-review-modal.tsx
+    │   ├── queue-notice.tsx
     │   ├── shutdown-warnings.tsx
     │   └── index.ts
     ├── hooks/
@@ -570,6 +612,7 @@ src/
         ├── safeTransaction.ts
         ├── buildTransactions.ts
         ├── checkShutdowns.ts
+        ├── queuedCalls.ts
         ├── constants.ts
         └── index.ts
 ```
@@ -578,6 +621,5 @@ src/
 
 ## Known Limitations
 
-- **`withdrawLiquidity` ABI override**: The `useEmergencyShutdown` hook always uses the `ccip_lock_release_pool` ABI for `withdrawLiquidity`. The config now specifies this ABI itself, so the override is redundant.
 - **Node.js polyfills**: `@safe-global/protocol-kit` uses Node.js built-ins (`Buffer`, `stream`, etc.). The `vite-plugin-node-polyfills` plugin is required in `vite.config.ts` to shim these for the browser.
 - **RainbowKit + wagmi version lock**: RainbowKit 2.2.x requires `wagmi ^2.9.0`. Do not upgrade to wagmi v3 without a matching RainbowKit release.

@@ -1,5 +1,4 @@
 import { encodeFunctionData, type Abi } from "viem";
-import { readContract } from "wagmi/actions";
 import type { MetaTransactionData } from "@safe-global/types-kit";
 import {
   EMERGENCY_ADDRESSES,
@@ -12,12 +11,10 @@ import {
   peripheryEnablerAbi,
   reserveMigratorAbi,
   yieldRepurchaseFacilityAbi,
-  ccipLockReleasePoolAbi,
   heartAbi,
   emissionManagerAbi,
   bondManagerAbi,
 } from "@/generated/emergency";
-import { config } from "@/config/wagmi";
 
 const ABI_MAP: Record<string, Abi> = {
   emergency: emergencyAbi as Abi,
@@ -28,7 +25,6 @@ const ABI_MAP: Record<string, Abi> = {
   periphery_enabler: peripheryEnablerAbi as Abi,
   reserve_migrator: reserveMigratorAbi as Abi,
   yield_repurchase_facility: yieldRepurchaseFacilityAbi as Abi,
-  ccip_lock_release_pool: ccipLockReleasePoolAbi as Abi,
   bond_manager: bondManagerAbi as Abi,
 };
 
@@ -42,28 +38,13 @@ function resolveContractAddress(contractKey: string, chainId: ChainId): `0x${str
   return address;
 }
 
-const erc20BalanceOfAbi = [
-  {
-    inputs: [{ name: "account", type: "address" }],
-    name: "balanceOf",
-    outputs: [{ name: "", type: "uint256" }],
-    stateMutability: "view",
-    type: "function",
-  },
-] as const;
-
 /**
  * Resolve a dynamic arg value at runtime.
  *
- * - `pool_balance`: reads the OHM balance of the token pool contract
  * - `external.tokens.*`: resolves a comma-separated list to token addresses
  * - Static values pass through as-is
  */
-async function resolveDynamicArg(
-  arg: EmergencyCallArg,
-  contractAddress: `0x${string}`,
-  chainId: ChainId,
-): Promise<unknown> {
+function resolveDynamicArg(arg: EmergencyCallArg, chainId: ChainId): unknown {
   if (arg.value !== "dynamic" || !arg.envKey) {
     // Static value
     if (arg.type === "bytes" && arg.value === "") return "0x";
@@ -73,21 +54,6 @@ async function resolveDynamicArg(
 
   const addresses = EMERGENCY_ADDRESSES[chainId];
   if (!addresses) throw new Error(`No addresses for chain ${chainId}`);
-
-  // pool_balance: read OHM.balanceOf(tokenPoolContract)
-  if (arg.envKey === "pool_balance") {
-    const ohmAddress = addresses.contracts["OHM"];
-    if (!ohmAddress) throw new Error(`OHM contract not found on chain ${chainId}`);
-
-    const balance = await readContract(config, {
-      address: ohmAddress,
-      abi: erc20BalanceOfAbi,
-      functionName: "balanceOf",
-      args: [contractAddress],
-      chainId,
-    });
-    return balance;
-  }
 
   // external.tokens.X,external.tokens.Y → resolve token addresses from the generated addresses
   if (arg.envKey.startsWith("external.tokens.")) {
@@ -105,23 +71,20 @@ async function resolveDynamicArg(
  * Build MetaTransactionData[] for a list of components.
  * All components must target the same Safe.
  */
-export async function buildTransactions(
+export function buildTransactions(
   components: EmergencyComponent[],
   chainId: ChainId,
-): Promise<MetaTransactionData[]> {
+): MetaTransactionData[] {
   const transactions: MetaTransactionData[] = [];
 
   for (const component of components) {
     for (const call of component.calls) {
-      const abiKey = call.function === "withdrawLiquidity" ? "ccip_lock_release_pool" : call.abi;
-      const abi = ABI_MAP[abiKey];
-      if (!abi) throw new Error(`Unknown ABI key: ${abiKey}`);
+      const abi = ABI_MAP[call.abi];
+      if (!abi) throw new Error(`Unknown ABI key: ${call.abi}`);
 
       const contractAddress = resolveContractAddress(call.contractKey, chainId);
 
-      const args = await Promise.all(
-        call.args.map((arg: EmergencyCallArg) => resolveDynamicArg(arg, contractAddress, chainId)),
-      );
+      const args = call.args.map((arg) => resolveDynamicArg(arg, chainId));
 
       const data = encodeFunctionData({
         abi,

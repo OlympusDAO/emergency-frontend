@@ -115,6 +115,8 @@ export function useComponentStatus(chainId: ChainId): {
   statuses: Record<string, ComponentStatus>;
   /** The calls that still need to run. Leaves out those already in effect if the status is `partial`. */
   remainingCalls: Record<string, readonly EmergencyCall[]>;
+  /** The calls that are confirmed in effect. */
+  completedCalls: Record<string, readonly EmergencyCall[]>;
   isLoading: boolean;
 } {
   const chainName: ChainName | undefined = CHAIN_ID_TO_NAME[chainId];
@@ -153,16 +155,18 @@ export function useComponentStatus(chainId: ChainId): {
 
   const statuses: Record<string, ComponentStatus> = {};
   const remainingCalls: Record<string, readonly EmergencyCall[]> = {};
+  const completedCalls: Record<string, readonly EmergencyCall[]> = {};
 
   for (const { id, calls } of chainComponents) {
     const remaining = calls.filter((call) => !isShutdown.get(call));
     const isPartial = remaining.length > 0 && remaining.length < calls.length;
 
     remainingCalls[id] = isPartial ? remaining : calls;
+    completedCalls[id] = calls.filter((call) => isShutdown.get(call));
     if (isPartial) statuses[id] = "partial";
     else if (remaining.length === 0) statuses[id] = "disabled";
     else statuses[id] = calls.some((call) => isShutdown.has(call)) ? "active" : "unknown";
   }
 
-  return { statuses, remainingCalls, isLoading };
+  return { statuses, remainingCalls, completedCalls, isLoading };
 }

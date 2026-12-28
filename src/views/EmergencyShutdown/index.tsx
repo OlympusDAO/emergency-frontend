@@ -78,9 +78,19 @@ function EmergencyDashboard() {
     .map((owner) => (owner === "emergency" ? "Emergency MS" : "DAO MS"))
     .join(" and ");
 
-  const { statuses, remainingCalls, isLoading: statusLoading } = useComponentStatus(chainId);
-  const { shutdown, pendingIds, shutdownBatch, isBatchPending } = useEmergencyShutdown();
-  const { pendingProposals } = usePendingProposals();
+  const {
+    statuses,
+    remainingCalls,
+    completedCalls,
+    isLoading: statusLoading,
+  } = useComponentStatus(chainId);
+  const { shutdown, pendingIds, shutdownBatch, isBatchPending, pendingBatchOwners } =
+    useEmergencyShutdown();
+  const {
+    pendingProposals,
+    queues,
+    refresh: refreshQueues,
+  } = usePendingProposals({ remainingCalls, completedCalls });
   const { batchQueue, addToBatch, removeFromBatch, clearBatch, isInBatch, batchByOwner } =
     useBatchQueue();
   const [batchReviewOpen, setBatchReviewOpen] = useState(false);
@@ -120,6 +130,7 @@ function EmergencyDashboard() {
   };
 
   const handleDisable = (component: EmergencyComponent) => {
+    refreshQueues();
     setSelectedComponent(component);
     setModalOpen(true);
   };
@@ -138,13 +149,19 @@ function EmergencyDashboard() {
     calls: remainingCalls[component.id] ?? component.calls,
   });
 
+  /** Safes to which a single shutdown is being submitted, other than that of `exceptId`. */
+  const getBusySafes = (exceptId?: string) =>
+    chainComponents
+      .filter((c) => c.id !== exceptId && pendingIds.includes(c.id))
+      .map((c) => c.owner);
+
   const batchToPropose: typeof batchByOwner = {};
   for (const [owner, components] of Object.entries(batchByOwner)) {
     batchToPropose[owner as MultisigOwner] = components.map(withRemainingCalls);
   }
 
-  const handleBatchSubmit = async () => {
-    const outcomes = await shutdownBatch(batchToPropose);
+  const handleBatchSubmit = async (addToEnd: MultisigOwner[]) => {
+    const outcomes = await shutdownBatch({ grouped: batchToPropose, addToEnd });
     const submitted = outcomes.filter((o) => o.status === "submitted");
     const failedCount = outcomes.length - submitted.length;
 
@@ -165,9 +182,9 @@ function EmergencyDashboard() {
     return outcomes;
   };
 
-  const handleConfirm = async (component: EmergencyComponent) => {
+  const handleConfirm = async (component: EmergencyComponent, addToEnd: boolean) => {
     try {
-      const result = await shutdown(component);
+      const result = await shutdown({ component, addToEnd });
       toast.success(`Shutdown proposal submitted for ${component.name}`);
       return result;
     } catch (e) {
@@ -379,6 +396,13 @@ function EmergencyDashboard() {
       <ShutdownConfirmModal
         component={selectedComponent && withRemainingCalls(selectedComponent)}
         chainId={chainId}
+        queue={selectedComponent ? queues[selectedComponent.owner] : undefined}
+        isSafeBusy={
+          !!selectedComponent &&
+          [...getBusySafes(selectedComponent.id), ...pendingBatchOwners].includes(
+            selectedComponent.owner,
+          )
+        }
         open={modalOpen}
         onOpenChange={setModalOpen}
         onConfirm={handleConfirm}
@@ -389,12 +413,17 @@ function EmergencyDashboard() {
       <BatchBar
         batchQueue={batchQueue}
         batchByOwner={batchByOwner}
-        onReview={() => setBatchReviewOpen(true)}
+        onReview={() => {
+          refreshQueues();
+          setBatchReviewOpen(true);
+        }}
         onClear={clearBatch}
       />
       <BatchReviewModal
         batchByOwner={batchToPropose}
         chainId={chainId}
+        queues={queues}
+        busySafes={getBusySafes()}
         open={batchReviewOpen}
         onOpenChange={setBatchReviewOpen}
         onSubmit={handleBatchSubmit}

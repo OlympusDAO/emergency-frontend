@@ -14,15 +14,20 @@ import { Separator } from "@/components/ui/separator";
 import { IconAlertTriangle, IconExternalLink, IconCheck, IconX } from "@tabler/icons-react";
 import type { EmergencyComponent, ChainId, MultisigOwner } from "@/generated/emergency";
 import { CHAIN_ID_TO_NAME, EMERGENCY_ADDRESSES } from "@/generated/emergency";
-import { useLatest, useShutdownCheck, type BatchOutcome } from "../hooks";
+import { useLatest, useShutdownCheck, type BatchOutcome, type SafeQueue } from "../hooks";
+import { hasQueueConflict, QueueNotice, SubmittingNotice } from "./queue-notice.tsx";
 import { ShutdownWarnings } from "./shutdown-warnings.tsx";
 
 interface BatchReviewModalProps {
   batchByOwner: Partial<Record<MultisigOwner, EmergencyComponent[]>>;
   chainId: ChainId;
+  queues: Partial<Record<MultisigOwner, SafeQueue>>;
+  /** Safes to which another proposal is being submitted. */
+  busySafes: MultisigOwner[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSubmit: () => Promise<BatchOutcome[]>;
+  /** `addToEnd` lists the Safes whose proposal goes to the end of the queue. */
+  onSubmit: (addToEnd: MultisigOwner[]) => Promise<BatchOutcome[]>;
   onRemove: (...componentIds: string[]) => void;
   isPending: boolean;
 }
@@ -30,6 +35,8 @@ interface BatchReviewModalProps {
 export function BatchReviewModal({
   batchByOwner,
   chainId,
+  queues,
+  busySafes,
   open,
   onOpenChange,
   onSubmit,
@@ -38,13 +45,17 @@ export function BatchReviewModal({
 }: BatchReviewModalProps) {
   const [outcomes, setOutcomes] = useState<BatchOutcome[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [addToEnd, setAddToEnd] = useState<MultisigOwner[]>([]);
   const { warnings, isChecking, runCheck, resetCheck } = useShutdownCheck(chainId);
+  const latestQueues = useLatest(queues);
   const isOpen = useLatest(open);
 
   const addresses = EMERGENCY_ADDRESSES[chainId];
   const allComponents = Object.values(batchByOwner).flat();
   const totalCalls = allComponents.reduce((sum, c) => sum + c.calls.length, 0);
-  const ownerCount = Object.keys(batchByOwner).length;
+  const owners = Object.keys(batchByOwner) as MultisigOwner[];
+  const ownerCount = owners.length;
+  const hasNotice = warnings.length > 0 || owners.some((owner) => hasQueueConflict(queues[owner]));
 
   const failingIds = warnings.filter((w) => w.kind === "reverts").map((w) => w.component.id);
 
@@ -52,7 +63,7 @@ export function BatchReviewModal({
     resetCheck();
     try {
       setError(null);
-      const res = await onSubmit();
+      const res = await onSubmit(addToEnd.filter((owner) => hasQueueConflict(queues[owner])));
       // If the dialog was closed, the next review must not start with this outcome.
       if (isOpen.current) setOutcomes(res);
     } catch (e) {
@@ -62,7 +73,11 @@ export function BatchReviewModal({
 
   const handleSubmit = async () => {
     setError(null);
-    if (await runCheck(allComponents)) await submit();
+    const unseen = owners.filter((owner) => !hasQueueConflict(queues[owner]));
+    if (!(await runCheck(allComponents))) return;
+    // The signer has not seen a conflict that appeared during the check.
+    if (unseen.some((owner) => hasQueueConflict(latestQueues.current[owner]))) return;
+    await submit();
   };
 
   const handleClose = (nextOpen: boolean) => {
@@ -70,6 +85,7 @@ export function BatchReviewModal({
       resetCheck();
       setOutcomes(null);
       setError(null);
+      setAddToEnd([]);
     }
     onOpenChange(nextOpen);
   };
@@ -204,9 +220,7 @@ export function BatchReviewModal({
         </div>
 
         {/* Shrinks to keep the warnings and the buttons on screen. */}
-        <div
-          className={`space-y-4 overflow-y-auto ${warnings.length > 0 ? "max-h-[30vh]" : "max-h-[60vh]"}`}
-        >
+        <div className={`space-y-4 overflow-y-auto ${hasNotice ? "max-h-[30vh]" : "max-h-[60vh]"}`}>
           {(Object.entries(batchByOwner) as [MultisigOwner, EmergencyComponent[]][]).map(
             ([owner, components]) => {
               const safeAddress =
@@ -255,6 +269,24 @@ export function BatchReviewModal({
             },
           )}
         </div>
+
+        {owners
+          .filter((owner) => busySafes.includes(owner))
+          .map((owner) => (
+            <SubmittingNotice key={owner} owner={owner} />
+          ))}
+        {owners.map((owner) => (
+          <QueueNotice
+            key={owner}
+            owner={owner}
+            queue={queues[owner]}
+            addToEnd={addToEnd.includes(owner)}
+            onAddToEndChange={(value) =>
+              setAddToEnd((prev) => [...prev.filter((o) => o !== owner), ...(value ? [owner] : [])])
+            }
+            disabled={isPending || isChecking}
+          />
+        ))}
 
         <ShutdownWarnings warnings={warnings}>
           {failingIds.length > 0 && (

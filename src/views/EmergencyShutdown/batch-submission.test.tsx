@@ -11,9 +11,11 @@ import {
   parseAbi,
 } from "viem";
 
+import { encodeMultiSendData } from "@safe-global/protocol-kit";
 import { EMERGENCY_ADDRESSES, EMERGENCY_COMPONENTS } from "@/generated/emergency";
 import EmergencyShutdown from "./index.tsx";
 import { checkShutdowns } from "./utils";
+import { buildTransactions } from "./utils/buildTransactions.ts";
 
 const mocks = vi.hoisted(() => ({
   user: "0x1111111111111111111111111111111111111111",
@@ -25,6 +27,11 @@ const mocks = vi.hoisted(() => ({
   safeInit: vi.fn(),
   wallet: { request: vi.fn() },
   proposeTransaction: vi.fn(),
+  /** Reads the nonce of a Safe on-chain. */
+  getNonce: vi.fn(),
+  /** Reads the queued transactions of a Safe from the Safe API. */
+  getPendingTransactions: vi.fn(),
+  getNextNonce: vi.fn(),
   /** Answers an `eth_call` simulation. Throws to simulate a revert or an outage. */
   ethCall: vi.fn(),
   /** Result of a status read by contract address. `undefined` means the read failed. */
@@ -39,7 +46,7 @@ vi.mock("wagmi/actions", () => ({
   readContract: async (
     _config: unknown,
     { functionName, address }: { functionName: string; address: string },
-  ) => (functionName === "getOwners" ? mocks.getOwners(address) : undefined),
+  ) => (functionName === "getOwners" ? mocks.getOwners(address) : mocks.getNonce(address)),
   getConnectorClient: async () => mocks.wallet,
   // A real viem client, so that errors have the same shape as in production.
   call: (_config: unknown, params: { account: `0x${string}`; to: `0x${string}` }) =>
@@ -58,11 +65,13 @@ vi.mock("wagmi", () => ({
     isLoading: false,
   }),
 }));
-vi.mock("@safe-global/protocol-kit", () => ({
+vi.mock("@safe-global/protocol-kit", async (importActual) => ({
+  ...(await importActual<typeof import("@safe-global/protocol-kit")>()),
   default: {
     init: async (params: { safeAddress: string }) => {
       mocks.safeInit(params);
       return {
+        getNonce: () => mocks.getNonce(params.safeAddress).then(Number),
         createTransaction: async (tx: unknown) => tx,
         getTransactionHash: async () => `hash-${params.safeAddress}`,
         signTransaction: async (tx: unknown) => ({
@@ -76,7 +85,8 @@ vi.mock("@safe-global/protocol-kit", () => ({
 vi.mock("@safe-global/api-kit", () => ({
   default: class {
     getSafeInfo = mocks.getSafeInfo;
-    getPendingTransactions = async () => ({ results: [] });
+    getPendingTransactions = mocks.getPendingTransactions;
+    getNextNonce = mocks.getNextNonce;
     proposeTransaction = mocks.proposeTransaction;
   },
 }));
@@ -99,7 +109,10 @@ beforeEach(() => {
   mocks.readStatus.mockReset();
   mocks.chainId = 1;
   mocks.getOwners.mockReset().mockResolvedValue([mocks.user]);
-  mocks.getSafeInfo.mockReset().mockResolvedValue({ owners: [mocks.user] });
+  mocks.getSafeInfo.mockReset().mockResolvedValue({ owners: [mocks.user], nonce: "5" });
+  mocks.getNonce.mockReset().mockResolvedValue(5n);
+  mocks.getPendingTransactions.mockReset().mockResolvedValue({ results: [] });
+  mocks.getNextNonce.mockReset().mockResolvedValue("5");
 });
 
 afterEach(() => {
@@ -555,4 +568,353 @@ test("components with several calls to the same function have unique keys", asyn
   const messages = consoleError.mock.calls.map(([message]) => String(message));
   consoleError.mockRestore();
   expect(messages.filter((m) => m.includes("same key"))).toEqual([]);
+});
+
+type QueuedCall = { to: string; data: string; operation?: number };
+
+/** A queued transaction as the Safe API returns it. Several calls make a batch. */
+function queuedTx(nonce: number, calls: QueuedCall[]) {
+  const [first] = calls;
+  const single = { to: first.to, data: first.data, operation: first.operation ?? 0 };
+  const batch = {
+    to: "0x9641d764fc13c8B624c04430C7356C1C7C8102e2",
+    data: encodeFunctionData({
+      abi: parseAbi(["function multiSend(bytes transactions)"]),
+      args: [
+        encodeMultiSendData(
+          calls.map((c) => ({ ...c, value: "0", operation: c.operation ?? 0 })),
+        ) as `0x${string}`,
+      ],
+    }),
+    operation: 1,
+  };
+  return {
+    ...(calls.length === 1 ? single : batch),
+    nonce: String(nonce),
+    safeTxHash: `0xqueued${nonce}`,
+    confirmations: [{}],
+    confirmationsRequired: 3,
+  };
+}
+
+const queueIn = (safe: string | undefined, ...results: ReturnType<typeof queuedTx>[]) =>
+  mocks.getPendingTransactions.mockImplementation(async (address: string) => ({
+    results: address === safe ? results : [],
+  }));
+
+const shutdownCalls = (...ids: string[]) =>
+  buildTransactions(
+    EMERGENCY_COMPONENTS.filter((c) => ids.includes(c.id)),
+    1,
+  );
+
+const UNRELATED_CALL = { to: "0x2222222222222222222222222222222222222222", data: "0x12345678" };
+
+const findPendingLink = async (name: string) =>
+  within(await findCard(name)).findByRole<HTMLAnchorElement>("link", { name: /Pending 1\/3/ });
+
+const queryPendingLink = async (name: string) =>
+  within(await findCard(name)).queryByRole("link", { name: /Pending/ });
+
+test("a batch in the queue marks each of its components and hides no button", async () => {
+  queueIn(DAO_SAFE, queuedTx(5, shutdownCalls("cooler-v2-periphery", "layerzero-bridge")));
+  const user = renderPage();
+
+  const link = await findPendingLink(DAO_COMPONENT);
+  expect(link.href).toContain("0xqueued5");
+  await findPendingLink(componentName("layerzero-bridge"));
+  expect(await queryPendingLink(componentName("cd-limit-orders"))).toBeNull();
+
+  const card = await findCard(DAO_COMPONENT);
+  await user.click(within(card).getByRole("button", { name: "Add to Batch" }));
+  within(card).getByRole("button", { name: "Remove from Batch" });
+  expect(
+    within(card).getByRole<HTMLButtonElement>("button", { name: "Propose Shutdown" }).disabled,
+  ).toBe(false);
+});
+
+test("a queued call that does not shut the component down is not a pending shutdown", async () => {
+  const bridge = contracts.CrossChainBridge;
+  const setBridgeStatus = (active: boolean) =>
+    encodeFunctionData({ abi: parseAbi(["function setBridgeStatus(bool)"]), args: [active] });
+  const [heart] = shutdownCalls("cd-limit-orders");
+  queueIn(
+    DAO_SAFE,
+    queuedTx(5, [{ to: bridge, data: setBridgeStatus(true) }]),
+    queuedTx(6, [{ to: bridge, data: setBridgeStatus(false), operation: 1 }]),
+    queuedTx(7, [UNRELATED_CALL, { to: bridge, data: setBridgeStatus(false), operation: 1 }]),
+    queuedTx(8, [heart]),
+  );
+  renderPage();
+
+  await findPendingLink(componentName("cd-limit-orders"));
+  expect(await queryPendingLink(componentName("layerzero-bridge"))).toBeNull();
+});
+
+test("a batch through an unknown contract is not a pending shutdown", async () => {
+  const batch = queuedTx(5, shutdownCalls("cooler-v2-periphery"));
+  queueIn(
+    DAO_SAFE,
+    // A delegatecall can do anything, whatever its calldata looks like.
+    { ...batch, to: UNRELATED_CALL.to },
+    queuedTx(6, shutdownCalls("layerzero-bridge")),
+  );
+  renderPage();
+
+  await findPendingLink(componentName("layerzero-bridge"));
+  expect(await queryPendingLink(DAO_COMPONENT)).toBeNull();
+});
+
+test("a proposal is pending only if it holds every call that is still needed", async () => {
+  const calls = shutdownCalls("emission-manager");
+  const { owner } = EMERGENCY_COMPONENTS.find((c) => c.id === "emission-manager")!;
+  const stillNeeded = calls.filter((c) => c.to === contracts.EmissionManager);
+  expect(stillNeeded.length).toBeLessThan(calls.length);
+  queueIn(EMERGENCY_ADDRESSES[1].multisigs[owner], queuedTx(5, stillNeeded));
+
+  renderPage();
+  const name = componentName("emission-manager");
+  await waitFor(() => expect(mocks.getPendingTransactions).toHaveBeenCalledTimes(2));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(await queryPendingLink(name)).toBeNull();
+  cleanup();
+
+  mocks.readStatus.mockImplementation(
+    (address) => address !== contracts.ConvertibleDepositAuctioneer,
+  );
+  renderPage();
+  await findPendingLink(name);
+});
+
+/** The Auctioneer is already off, and the Emission Manager is still on. */
+const disableAuctioneerOnly = () =>
+  mocks.readStatus.mockImplementation(
+    (address) => address !== contracts.ConvertibleDepositAuctioneer,
+  );
+const emissionManager = EMERGENCY_COMPONENTS.find((c) => c.id === "emission-manager")!;
+const emissionManagerSafe = EMERGENCY_ADDRESSES[1].multisigs[emissionManager.owner];
+
+test("a pending proposal that repeats a call already in effect may fail", async () => {
+  // Another component in the same batch fails with it.
+  const other = EMERGENCY_COMPONENTS.find(
+    (c) =>
+      c.owner === emissionManager.owner &&
+      c.id !== emissionManager.id &&
+      c.availableOn.includes("mainnet"),
+  )!;
+  queueIn(emissionManagerSafe, queuedTx(5, shutdownCalls(emissionManager.id, other.id)));
+
+  mocks.readStatus.mockReturnValue(undefined);
+  renderPage();
+  expect((await findPendingLink(emissionManager.name)).textContent).not.toContain("may fail");
+  expect(screen.queryByText(/already in effect/)).toBeNull();
+  cleanup();
+
+  disableAuctioneerOnly();
+  renderPage();
+  for (const { name } of [emissionManager, other]) {
+    expect((await findPendingLink(name)).textContent).toContain("may fail");
+    within(await findCard(name)).getByText(/already in effect/);
+  }
+});
+
+test("a pending proposal without repeated calls is shown before one that may fail", async () => {
+  disableAuctioneerOnly();
+  const calls = shutdownCalls(emissionManager.id);
+  queueIn(
+    emissionManagerSafe,
+    queuedTx(5, calls),
+    queuedTx(
+      6,
+      calls.filter((c) => c.to === contracts.EmissionManager),
+    ),
+  );
+  const user = renderPage();
+
+  const link = await findPendingLink(emissionManager.name);
+  expect(link.href).toContain("0xqueued6");
+  expect(link.textContent).not.toContain("may fail");
+
+  // The first one still competes for the next nonce.
+  const dialog = await openShutdownDialog(user, emissionManager.name);
+  expect(dialog.textContent).toContain(`includes the shutdown of ${emissionManager.name}`);
+});
+
+const proposedNonces = () =>
+  Object.fromEntries(
+    mocks.proposeTransaction.mock.calls.map(([p]) => [
+      p.safeAddress,
+      p.safeTransactionData.options.nonce,
+    ]),
+  );
+
+test("a conflict is shown, and the proposal still takes the next nonce by default", async () => {
+  queueIn(DAO_SAFE, queuedTx(5, shutdownCalls("layerzero-bridge")), queuedTx(6, [UNRELATED_CALL]));
+  const user = renderPage();
+  await openShutdownDialog(user, DAO_COMPONENT);
+
+  const notice = await screen.findByRole("group", { name: "DAO MS queue position" });
+  expect(notice.textContent).toContain("A transaction is already queued next in the DAO MS");
+  expect(notice.textContent).toContain(
+    `includes the shutdown of ${componentName("layerzero-bridge")}`,
+  );
+  expect(within(notice).getByRole<HTMLInputElement>("radio", { name: /first/ }).checked).toBe(true);
+
+  await user.click(screen.getByRole("button", { name: "Submit Shutdown Proposal" }));
+  await screen.findByText("Proposal Submitted");
+  expect(proposedNonces()).toEqual({ [DAO_SAFE!]: undefined });
+  expect(mocks.getNextNonce).not.toHaveBeenCalled();
+});
+
+test("a proposal can go to the end of the queue", async () => {
+  queueIn(DAO_SAFE, queuedTx(5, [UNRELATED_CALL]), queuedTx(6, [UNRELATED_CALL]));
+  mocks.getNextNonce.mockResolvedValue("7");
+  const user = renderPage();
+  await openShutdownDialog(user, DAO_COMPONENT);
+  await user.click(await screen.findByRole("radio", { name: /end of queue/ }));
+  await user.click(screen.getByRole("button", { name: "Submit Shutdown Proposal" }));
+  await screen.findByText("Proposal Submitted");
+  expect(proposedNonces()).toEqual({ [DAO_SAFE!]: 7 });
+});
+
+test("the queue choice of a batch applies to one Safe only and is not remembered", async () => {
+  queueIn(DAO_SAFE, queuedTx(5, [UNRELATED_CALL]));
+  mocks.getNextNonce.mockResolvedValue("6");
+  const user = await addToBatchAndReview(EMERGENCY_COMPONENT, DAO_COMPONENT);
+  await user.click(await screen.findByRole("radio", { name: /end of queue/ }));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+  await user.click(screen.getByRole("button", { name: "Review Batch" }));
+  const end = await screen.findByRole<HTMLInputElement>("radio", { name: /end of queue/ });
+  expect(end.checked).toBe(false);
+  await user.click(end);
+  await user.click(screen.getByRole("button", { name: "Submit 2 Proposals" }));
+  await screen.findByText("Batch Proposals Submitted");
+  expect(proposedNonces()).toEqual({ [EMERGENCY_SAFE!]: undefined, [DAO_SAFE!]: 6 });
+});
+
+test("the end of the queue is never a nonce that the Safe already used", async () => {
+  queueIn(DAO_SAFE, queuedTx(5, [UNRELATED_CALL]));
+  const user = renderPage();
+  await openShutdownDialog(user, DAO_COMPONENT);
+  await user.click(await screen.findByRole("radio", { name: /end of queue/ }));
+  // The queued transaction executes, and the Safe API has not seen it yet.
+  mocks.getNonce.mockResolvedValue(6n);
+  mocks.getNextNonce.mockResolvedValue("5");
+  await user.click(screen.getByRole("button", { name: "Submit Shutdown Proposal" }));
+  await screen.findByText("Proposal Submitted");
+  expect(proposedNonces()).toEqual({ [DAO_SAFE!]: 6 });
+});
+
+test.each([
+  ["dialog", "Submit Shutdown Proposal"],
+  ["batch review", "Submit Batch Proposal"],
+])("the queue choice in the %s is locked while the shutdown is checked", async (view, submit) => {
+  queueIn(DAO_SAFE, queuedTx(5, [UNRELATED_CALL]));
+  mocks.ethCall.mockReturnValue(new Promise(() => {}));
+  const user =
+    view === "dialog" ? renderPage() : await addToBatchAndReview(componentName("layerzero-bridge"));
+  if (view === "dialog") await openShutdownDialog(user, componentName("layerzero-bridge"));
+  const end = await screen.findByRole("radio", { name: /end of queue/ });
+  await user.click(screen.getByRole("button", { name: submit }));
+  await screen.findByRole("button", { name: "Checking..." });
+  expect(end.matches(":disabled")).toBe(true);
+});
+
+test.each([
+  ["dialog", "Submit Shutdown Proposal", "Proposal Submitted"],
+  ["batch review", "Submit Batch Proposal", "Batch Proposal Submitted"],
+])("a conflict that appears during the check in the %s stops the submission", async (view, submit, done) => {
+  const user = renderPage();
+  await waitFor(() => expect(mocks.getPendingTransactions).toHaveBeenCalledTimes(2));
+  let finishRead = (_: unknown) => {};
+  mocks.getPendingTransactions.mockReturnValue(new Promise((resolve) => (finishRead = resolve)));
+  let finishCheck = (_: string) => {};
+  mocks.ethCall.mockReturnValue(new Promise((resolve) => (finishCheck = resolve)));
+
+  if (view === "dialog") {
+    await openShutdownDialog(user, DAO_COMPONENT);
+  } else {
+    const card = await findCard(DAO_COMPONENT);
+    await user.click(within(card).getByRole("button", { name: "Add to Batch" }));
+    await user.click(screen.getByRole("button", { name: "Review Batch" }));
+  }
+  await user.click(await screen.findByRole("button", { name: submit }));
+  await screen.findByRole("button", { name: "Checking..." });
+  finishRead({ results: [queuedTx(5, [UNRELATED_CALL])] });
+  await screen.findByRole("group", { name: "DAO MS queue position" });
+  finishCheck("0x");
+
+  const button = await screen.findByRole("button", { name: submit });
+  expect(mocks.proposeTransaction).not.toHaveBeenCalled();
+  await user.click(button);
+  await screen.findByText(done);
+});
+
+test("a dialog warns while another proposal to the same Safe is submitted", async () => {
+  const finishProposal = holdNextProposal();
+  const user = renderPage();
+  await openShutdownDialog(user, EMERGENCY_COMPONENT);
+  await user.click(screen.getByRole("button", { name: "Submit Shutdown Proposal" }));
+  await screen.findByRole("button", { name: "Submitting..." });
+  const warning = /Another proposal to the Emergency MS is still being submitted/;
+  expect(screen.queryByText(warning)).toBeNull();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+  await openShutdownDialog(user, DAO_COMPONENT);
+  expect(screen.queryByText(/still being submitted/)).toBeNull();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+  await openShutdownDialog(user, componentName("minter"));
+  await screen.findByText(warning);
+  finishProposal();
+  await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
+});
+
+test("transactions that are queued later do not conflict", async () => {
+  queueIn(DAO_SAFE, queuedTx(6, shutdownCalls("layerzero-bridge")));
+  const user = renderPage();
+  await findPendingLink(componentName("layerzero-bridge"));
+  await openShutdownDialog(user, DAO_COMPONENT);
+  expect(screen.queryByRole("group", { name: /queue position/ })).toBeNull();
+});
+
+test("a queue that cannot be read does not block the submission", async () => {
+  mocks.getPendingTransactions.mockRejectedValue(new Error("unavailable"));
+  const user = renderPage();
+  await openShutdownDialog(user, DAO_COMPONENT);
+  await screen.findByText(/DAO MS queue could not be read/, {}, { timeout: 3_000 });
+  await user.click(screen.getByRole("button", { name: "Submit Shutdown Proposal" }));
+  await screen.findByText("Proposal Submitted");
+});
+
+test("a new proposal shows as pending right after the submission", async () => {
+  const user = renderPage();
+  await openShutdownDialog(user, DAO_COMPONENT);
+  mocks.proposeTransaction.mockImplementation(async () => {
+    queueIn(DAO_SAFE, queuedTx(5, shutdownCalls("cooler-v2-periphery")));
+  });
+  await user.click(screen.getByRole("button", { name: "Submit Shutdown Proposal" }));
+  await screen.findByText("Proposal Submitted");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  await findPendingLink(DAO_COMPONENT);
+});
+
+test("a stalled RPC does not hide the queue", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  mocks.getNonce.mockReturnValue(new Promise(() => {}));
+  queueIn(DAO_SAFE, queuedTx(5, shutdownCalls("layerzero-bridge")));
+  renderPage();
+  await findCard(DAO_COMPONENT);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await findPendingLink(componentName("layerzero-bridge"));
+});
+
+test("the CCIP pool withdrawal is not offered", () => {
+  const functions = EMERGENCY_COMPONENTS.flatMap((c) => c.calls.map((call) => call.function));
+  expect(functions).not.toContain("withdrawLiquidity");
 });

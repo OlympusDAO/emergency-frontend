@@ -320,40 +320,6 @@ export const EMERGENCY_COMPONENTS: readonly EmergencyComponent[] = [
     postShutdownSteps: ["No new CCIP bridge transfers", "Coordinate with other chains"],
   },
   {
-    id: "ccip-token-pool-mainnet",
-    name: "CCIP Token Pool (Mainnet)",
-    description: "Withdraws all liquidity from the CCIP LockRelease token pool on mainnet/sepolia",
-    category: "bridge",
-    severity: "critical",
-    owner: "dao",
-    availableOn: ["mainnet", "sepolia"],
-    calls: [
-      {
-        abi: "ccip_lock_release_pool",
-        args: [
-          {
-            envKey: "pool_balance",
-            name: "amount",
-            type: "uint256",
-            value: "dynamic",
-          },
-        ],
-        contractKey: "olympus.periphery.CCIPLockReleaseTokenPool",
-        function: "withdrawLiquidity",
-        signature: "withdrawLiquidity(uint256)",
-      },
-    ],
-    shutdownCriteria: [
-      "Token pool exploit",
-      "Need to recover locked tokens",
-      "Bridge shutdown coordination",
-    ],
-    postShutdownSteps: [
-      "Liquidity returned to treasury",
-      "Bridge will be non-functional until replenished",
-    ],
-  },
-  {
     id: "ccip-token-pool-non-mainnet",
     name: "CCIP Token Pool (Non-Mainnet)",
     description: "Disables the CCIP burn/mint token pool on non-canonical chains",

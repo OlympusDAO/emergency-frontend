@@ -70,7 +70,7 @@ async function checkShutdown(
   if (!safeAddress) throw new Error(`No ${component.owner} multisig address on chain ${chainId}`);
 
   // One transaction per call, in the same order.
-  const transactions = await Promise.race([buildTransactions([component], chainId), timeout]);
+  const transactions = buildTransactions([component], chainId);
   const results = await Promise.allSettled(
     transactions.map(({ to, data }) =>
       Promise.race([

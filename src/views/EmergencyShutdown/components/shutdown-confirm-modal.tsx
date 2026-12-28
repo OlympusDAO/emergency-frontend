@@ -13,21 +13,31 @@ import { Badge } from "@/components/ui/badge";
 import type { EmergencyComponent, ChainId } from "@/generated/emergency";
 import { CHAIN_ID_TO_NAME, EMERGENCY_ADDRESSES } from "@/generated/emergency";
 import { IconExternalLink, IconCheck, IconX } from "@tabler/icons-react";
-import { useLatest, useShutdownCheck } from "../hooks";
+import { useLatest, useShutdownCheck, type SafeQueue } from "../hooks";
+import { hasQueueConflict, QueueNotice, SubmittingNotice } from "./queue-notice.tsx";
 import { ShutdownWarnings } from "./shutdown-warnings.tsx";
 
 interface ShutdownConfirmModalProps {
   component: EmergencyComponent | null;
   chainId: ChainId;
+  /** The queue of the Safe that owns the component. */
+  queue?: SafeQueue;
+  /** Another proposal to that Safe is being submitted. */
+  isSafeBusy: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onConfirm: (component: EmergencyComponent) => Promise<{ safeTxHash: string; safeAppUrl: string }>;
+  onConfirm: (
+    component: EmergencyComponent,
+    addToEnd: boolean,
+  ) => Promise<{ safeTxHash: string; safeAppUrl: string }>;
   isPending: boolean;
 }
 
 export function ShutdownConfirmModal({
   component,
   chainId,
+  queue,
+  isSafeBusy,
   open,
   onOpenChange,
   onConfirm,
@@ -38,7 +48,9 @@ export function ShutdownConfirmModal({
     safeAppUrl: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [addToEnd, setAddToEnd] = useState(false);
   const { warnings, isChecking, runCheck, resetCheck } = useShutdownCheck(chainId);
+  const latestQueue = useLatest(queue);
   const openId = useLatest(open ? component?.id : undefined);
 
   if (!component) return null;
@@ -53,7 +65,7 @@ export function ShutdownConfirmModal({
     const isStillOpen = () => openId.current === component.id;
     try {
       setError(null);
-      const res = await onConfirm(component);
+      const res = await onConfirm(component, addToEnd && hasQueueConflict(queue));
       if (isStillOpen()) setResult(res);
     } catch (e) {
       if (isStillOpen()) setError(e instanceof Error ? e.message : "Unknown error");
@@ -62,7 +74,11 @@ export function ShutdownConfirmModal({
 
   const handleConfirm = async () => {
     setError(null);
-    if (await runCheck([component])) await submit();
+    const sawConflict = hasQueueConflict(queue);
+    if (!(await runCheck([component]))) return;
+    // The signer has not seen a conflict that appeared during the check.
+    if (!sawConflict && hasQueueConflict(latestQueue.current)) return;
+    await submit();
   };
 
   const handleClose = (nextOpen: boolean) => {
@@ -70,6 +86,7 @@ export function ShutdownConfirmModal({
       resetCheck();
       setResult(null);
       setError(null);
+      setAddToEnd(false);
     }
     onOpenChange(nextOpen);
   };
@@ -194,6 +211,15 @@ export function ShutdownConfirmModal({
               </ul>
             </div>
           )}
+
+          {isSafeBusy && <SubmittingNotice owner={component.owner} />}
+          <QueueNotice
+            owner={component.owner}
+            queue={queue}
+            addToEnd={addToEnd}
+            onAddToEndChange={setAddToEnd}
+            disabled={isPending || isChecking}
+          />
 
           <ShutdownWarnings warnings={warnings} />
 

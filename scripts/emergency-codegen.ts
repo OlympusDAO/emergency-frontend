@@ -18,6 +18,15 @@ const TOKEN_KEY_PREFIX = "external.tokens.";
 
 const OUTPUT_DIR = path.resolve("src/generated/emergency");
 
+/**
+ * Components with one of these calls are left out of the dashboard. Matched by
+ * call, because upstream can keep the ID of a component when it replaces its calls.
+ *
+ * - `withdrawLiquidity`: withdraws the CCIP pool liquidity. An emergency only
+ *   needs the routes to stop, which `CCIPTokenPoolConfig.disableAllChains` does.
+ */
+const EXCLUDED_FUNCTIONS = ["withdrawLiquidity"];
+
 // ── Fetch helpers ──────────────────────────────────────────────────────────
 
 async function fetchJSON<T>(url: string): Promise<T> {
@@ -87,6 +96,14 @@ interface EnvConfig {
 }
 
 type TokensByChain = Record<string, Record<string, string>>;
+
+// ── Exclusions ─────────────────────────────────────────────────────────────
+
+function excludeComponents(config: EmergencyConfig): EmergencyConfig {
+  const isExcluded = (c: EmergencyComponentConfig) =>
+    c.calls.some((call) => EXCLUDED_FUNCTIONS.includes(call.function));
+  return { ...config, components: config.components.filter((c) => !isExcluded(c)) };
+}
 
 // ── Token resolution ───────────────────────────────────────────────────────
 
@@ -290,11 +307,12 @@ ${abiExports}
 async function main() {
   console.log("Emergency Codegen: Starting...\n");
 
-  const [config, abis, env] = await Promise.all([
+  const [upstreamConfig, abis, env] = await Promise.all([
     fetchJSON<EmergencyConfig>(`${BASE_URL}/emergency-config.json`),
     fetchJSON<AbiMap>(`${BASE_URL}/emergency-abis.json`),
     fetchJSON<EnvConfig>(ENV_URL),
   ]);
+  const config = excludeComponents(upstreamConfig);
   const tokensByChain = resolveTokens(config, env);
 
   // Clean & create output dirs
