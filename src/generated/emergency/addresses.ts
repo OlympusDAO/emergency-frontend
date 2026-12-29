@@ -27,6 +27,8 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
       Burner: "0x9f08c2603e919a46d6D98289C9ADA5250b310558",
       CCIPCrossChainBridge: "0xFbf6383dC3F6010d403Ecdf12DDC1311701D143D",
       CCIPLockReleaseTokenPool: "0xa5588e518CE5ee0e4628C005E4edAbD5e87de3aD",
+      CCIPTokenPoolConfig: "0x2CEA7B722dbd6b03f0E857d11e53ECB698cC2b4E",
+      CCIPTokenPoolConfigTimelock: "0xF489F38BF8d98A5C10a030f8C16624f6764CD27A",
       ConvertibleDepositAuctioneer: "0xF35193DA8C10e44aF10853Ba5a3a1a6F7529E39a",
       ConvertibleDepositAuctioneerLimitOrders: "0x7d8f82A0D5B67d5FDd1B77A899FF517818FaFc2e",
       ConvertibleDepositFacility: "0xEBDe552D851DD6Dfd3D360C596D3F4aF6e5F9678",
@@ -61,6 +63,8 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
   "10": {
     chainId: 10,
     contracts: {
+      CCIPBurnMintTokenPool: "0xD98B5b2E4D5d6Cd554115DE19EfB7A9084BEddd1",
+      CCIPCrossChainBridge: "0xcb4E21Eb404d80F3e1dB781aAd9AD6A1217fbbf2",
       CrossChainBridge: "0x22AE99D07584A2AE1af748De573c83f1B9Cdb4c0",
       OHM: "0x060cb087a9730E13aa191f31A6d86bFF8DfcdCC0",
     },
@@ -73,6 +77,8 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
   "8453": {
     chainId: 8453,
     contracts: {
+      CCIPBurnMintTokenPool: "0x20a3d8510f2e1176E8Db4CeA9883a8287a9029Db",
+      CCIPCrossChainBridge: "0xEBDe552D851DD6Dfd3D360C596D3F4aF6e5F9678",
       CrossChainBridge: "0x6CA1a916e883c7ce2BFBcF59dc70F2c1EF9dac6e",
       OHM: "0x060cb087a9730E13aa191f31A6d86bFF8DfcdCC0",
     },
@@ -85,6 +91,8 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
   "42161": {
     chainId: 42161,
     contracts: {
+      CCIPBurnMintTokenPool: "0xF35193DA8C10e44aF10853Ba5a3a1a6F7529E39a",
+      CCIPCrossChainBridge: "0xb4f620c39F3BA4a1E7aD264fEd6239B0C618DB50",
       CrossChainBridge: "0x20B3834091f038Ce04D8686FAC99CA44A0FB285c",
       OHM: "0xf0cb2dc0db5e6c66B9a70Ac27B06b878da017028",
     },
@@ -97,6 +105,8 @@ export const EMERGENCY_ADDRESSES: Readonly<Record<ChainId, ChainAddresses>> = {
   "80094": {
     chainId: 80094,
     contracts: {
+      CCIPBurnMintTokenPool: "0xEBDe552D851DD6Dfd3D360C596D3F4aF6e5F9678",
+      CCIPCrossChainBridge: "0xF35193DA8C10e44aF10853Ba5a3a1a6F7529E39a",
       CrossChainBridge: "0xBA42BE149e5260EbA4B82418A6306f55D532eA47",
       Emergency: "0xCA7240A7B439c9D458B47831d38c3d69C1287469",
       OHM: "0x18878Df23e2a36f81e820e4b47b4A40576D3159C",

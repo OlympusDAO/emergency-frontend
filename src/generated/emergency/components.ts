@@ -103,7 +103,7 @@ export const EMERGENCY_COMPONENTS: readonly EmergencyComponent[] = [
         signature: "setLiquidationsPaused(bool)",
       },
     ],
-    dependencies: ["cooler-v2-periphery"],
+    dependencies: ["cooler-v2-periphery", "cooler-v2-migrator"],
     shutdownCriteria: [
       "Collateral oracle manipulation",
       "Borrowing exploit detected",
@@ -118,7 +118,7 @@ export const EMERGENCY_COMPONENTS: readonly EmergencyComponent[] = [
   {
     id: "cooler-v2-periphery",
     name: "Cooler V2 Periphery",
-    description: "Disables Cooler V2 helper contracts (composites and migrator)",
+    description: "Disables the Cooler V2 Composites helper contract",
     category: "lending",
     severity: "medium",
     owner: "dao",
@@ -137,6 +137,22 @@ export const EMERGENCY_COMPONENTS: readonly EmergencyComponent[] = [
         function: "disable",
         signature: "disable(bytes)",
       },
+    ],
+    shutdownCriteria: ["Periphery helper exploit"],
+    postShutdownSteps: [
+      "Verify Composites is disabled via isEnabled()",
+      "Users can still interact with core CoolerV2 directly",
+    ],
+  },
+  {
+    id: "cooler-v2-migrator",
+    name: "Cooler V2 Migrator",
+    description: "Disables the Cooler V2 Migrator contract that moves loans to Cooler V2",
+    category: "lending",
+    severity: "medium",
+    owner: "dao",
+    availableOn: ["mainnet", "sepolia"],
+    calls: [
       {
         abi: "periphery_enabler",
         args: [
@@ -151,9 +167,9 @@ export const EMERGENCY_COMPONENTS: readonly EmergencyComponent[] = [
         signature: "disable(bytes)",
       },
     ],
-    shutdownCriteria: ["Periphery helper exploit", "Migration mechanism compromised"],
+    shutdownCriteria: ["Migration mechanism compromised"],
     postShutdownSteps: [
-      "Verify both contracts are disabled",
+      "Verify the migrator is disabled via isEnabled()",
       "Users can still interact with core CoolerV2 directly",
     ],
   },
@@ -296,7 +312,7 @@ export const EMERGENCY_COMPONENTS: readonly EmergencyComponent[] = [
     category: "bridge",
     severity: "critical",
     owner: "dao",
-    availableOn: ["mainnet", "sepolia"],
+    availableOn: ["mainnet", "arbitrum", "base", "optimism", "berachain", "sepolia"],
     calls: [
       {
         abi: "periphery_enabler",
@@ -320,13 +336,72 @@ export const EMERGENCY_COMPONENTS: readonly EmergencyComponent[] = [
     postShutdownSteps: ["No new CCIP bridge transfers", "Coordinate with other chains"],
   },
   {
+    id: "ccip-token-pool-mainnet",
+    name: "CCIP Token Pool (Mainnet)",
+    description:
+      "Fully halts CCIP bridging on the mainnet token pool: cuts the rate limits of every route to almost zero in both directions, then disables the config timelock and the config policy so that no queued route change can execute. OHM stays in the pool",
+    category: "bridge",
+    severity: "critical",
+    owner: "emergency",
+    availableOn: ["mainnet"],
+    calls: [
+      {
+        abi: "ccip_token_pool_config",
+        args: [],
+        contractKey: "olympus.policies.CCIPTokenPoolConfig",
+        function: "disableAllChains",
+        signature: "disableAllChains()",
+      },
+      {
+        abi: "periphery_enabler",
+        args: [
+          {
+            name: "disableData_",
+            type: "bytes",
+            value: "",
+          },
+        ],
+        contractKey: "olympus.policies.CCIPTokenPoolConfigTimelock",
+        function: "disable",
+        signature: "disable(bytes)",
+      },
+      {
+        abi: "periphery_enabler",
+        args: [
+          {
+            name: "disableData_",
+            type: "bytes",
+            value: "",
+          },
+        ],
+        contractKey: "olympus.policies.CCIPTokenPoolConfig",
+        function: "disable",
+        signature: "disable(bytes)",
+      },
+    ],
+    shutdownCriteria: [
+      "Token pool exploit",
+      "Unauthorized release of locked OHM",
+      "Bridge shutdown coordination",
+    ],
+    postShutdownSteps: [
+      "If the batch reverts because a policy is already disabled, run CCIPTokenPoolConfigBatch.haltAllEmergencyMS instead, which skips the steps already done",
+      "Verify isChainDisabled() on CCIPTokenPoolConfig returns true for every supported chain",
+      "Verify isEnabled() returns false on CCIPTokenPoolConfigTimelock and CCIPTokenPoolConfig",
+      "OHM stays locked in the pool and is not returned to the treasury",
+      "Disable the token pools on the other chains if they are affected",
+      "Cancel the queued timelock actions that must not survive the incident before the policies are enabled again",
+      "Bridging stays blocked until both policies are enabled and the rate limits of each route are set again. The DAO MS can re-enable the policies for 3 days, after that an OCG proposal is needed",
+    ],
+  },
+  {
     id: "ccip-token-pool-non-mainnet",
     name: "CCIP Token Pool (Non-Mainnet)",
     description: "Disables the CCIP burn/mint token pool on non-canonical chains",
     category: "bridge",
     severity: "high",
     owner: "emergency",
-    availableOn: ["sepolia"],
+    availableOn: ["arbitrum", "base", "optimism", "berachain", "sepolia"],
     calls: [
       {
         abi: "periphery_enabler",
@@ -435,7 +510,7 @@ export const EMERGENCY_COMPONENTS: readonly EmergencyComponent[] = [
     description: "Disables the ReserveWrapper policy",
     category: "reserve",
     severity: "low",
-    owner: "dao",
+    owner: "emergency",
     availableOn: ["mainnet", "sepolia"],
     calls: [
       {

@@ -82,7 +82,7 @@ function EmergencyDashboard() {
     statuses,
     remainingCalls,
     completedCalls,
-    isLoading: statusLoading,
+    loading: statusLoading,
   } = useComponentStatus(chainId);
   const { shutdown, pendingIds, shutdownBatch, isBatchPending, pendingBatchOwners } =
     useEmergencyShutdown();
@@ -370,7 +370,7 @@ function EmergencyDashboard() {
                 component={component}
                 chainId={chainId}
                 status={statuses[component.id] ?? "unknown"}
-                statusLoading={statusLoading}
+                statusLoading={statusLoading[component.id] ?? false}
                 canExecute={canExecute(component)}
                 onDisable={handleDisable}
                 pendingProposal={pendingProposals[component.id]}

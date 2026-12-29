@@ -6,6 +6,7 @@ export * from "./addresses.ts";
 
 import bondManagerAbiJson from "./abis/bond_manager.json" with { type: "json" };
 import ccipLockReleasePoolAbiJson from "./abis/ccip_lock_release_pool.json" with { type: "json" };
+import ccipTokenPoolConfigAbiJson from "./abis/ccip_token_pool_config.json" with { type: "json" };
 import coolerV2AbiJson from "./abis/cooler_v2.json" with { type: "json" };
 import crossChainBridgeAbiJson from "./abis/cross_chain_bridge.json" with { type: "json" };
 import emergencyAbiJson from "./abis/emergency.json" with { type: "json" };
@@ -21,6 +22,7 @@ import yieldRepurchaseFacilityAbiJson from "./abis/yield_repurchase_facility.jso
 
 export const bondManagerAbi = bondManagerAbiJson;
 export const ccipLockReleasePoolAbi = ccipLockReleasePoolAbiJson;
+export const ccipTokenPoolConfigAbi = ccipTokenPoolConfigAbiJson;
 export const coolerV2Abi = coolerV2AbiJson;
 export const crossChainBridgeAbi = crossChainBridgeAbiJson;
 export const emergencyAbi = emergencyAbiJson;

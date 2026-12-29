@@ -36,6 +36,12 @@ const mocks = vi.hoisted(() => ({
   ethCall: vi.fn(),
   /** Result of a status read by contract address. `undefined` means the read failed. */
   readStatus: vi.fn(),
+  /** Route selectors of the CCIP token pool. `undefined` means the read failed. */
+  getRoutes: vi.fn(),
+  /** Tells if a CCIP route is disabled. `undefined` means the read failed. */
+  isRouteDisabled: vi.fn(),
+  /** `true` while the CCIP route reads have no answer yet. */
+  areRoutesLoading: false,
   toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
@@ -57,13 +63,23 @@ vi.mock("wagmi/actions", () => ({
 vi.mock("wagmi", () => ({
   useChainId: () => mocks.chainId,
   useAccount: () => ({ address: mocks.user, isConnected: true }),
-  useReadContracts: ({ contracts }: { contracts: { address: string }[] }) => ({
-    data: contracts.map(({ address }) => {
-      const result = mocks.readStatus(address);
+  useReadContracts: ({
+    contracts,
+  }: {
+    contracts: { address: string; functionName: string; args?: unknown[] }[];
+  }) => {
+    if (mocks.areRoutesLoading && contracts[0]?.functionName === "getSupportedChains") {
+      return { data: undefined, isLoading: true };
+    }
+    const data = contracts.map(({ address, functionName, args }) => {
+      let result: unknown;
+      if (functionName === "getSupportedChains") result = mocks.getRoutes();
+      else if (functionName === "isChainDisabled") result = mocks.isRouteDisabled(args?.[0]);
+      else result = mocks.readStatus(address);
       return result === undefined ? { status: "failure" } : { status: "success", result };
-    }),
-    isLoading: false,
-  }),
+    });
+    return { data, isLoading: false };
+  },
 }));
 vi.mock("@safe-global/protocol-kit", async (importActual) => ({
   ...(await importActual<typeof import("@safe-global/protocol-kit")>()),
@@ -107,6 +123,9 @@ beforeEach(() => {
   });
   mocks.ethCall.mockReset().mockResolvedValue("0x");
   mocks.readStatus.mockReset();
+  mocks.getRoutes.mockReset();
+  mocks.isRouteDisabled.mockReset();
+  mocks.areRoutesLoading = false;
   mocks.chainId = 1;
   mocks.getOwners.mockReset().mockResolvedValue([mocks.user]);
   mocks.getSafeInfo.mockReset().mockResolvedValue({ owners: [mocks.user], nonce: "5" });
@@ -376,6 +395,65 @@ test("a component is Disabled only if every contract is confirmed off", async ()
   expect(
     within(off).getByRole<HTMLButtonElement>("button", { name: "Already Disabled" }).disabled,
   ).toBe(true);
+});
+
+const CCIP_POOL = componentName("ccip-token-pool-mainnet");
+const CCIP_POOL_CALLS = buildTransactions(
+  EMERGENCY_COMPONENTS.filter((c) => c.id === "ccip-token-pool-mainnet"),
+  1,
+);
+
+/** Proposes the CCIP pool shutdown and returns the calls in the proposal. */
+async function proposeCcipShutdown() {
+  const user = renderPage();
+  const card = await findCard(CCIP_POOL);
+  expect(card.textContent).toContain("Partially Disabled");
+  await user.click(within(card).getByRole("button", { name: "Propose Shutdown" }));
+  await user.click(await screen.findByRole("button", { name: "Submit Shutdown Proposal" }));
+  await screen.findByText("Proposal Submitted");
+  return mocks.proposeTransaction.mock.calls[0][0].safeTransactionData.transactions;
+}
+
+test.each([
+  ["every route is", [1n, 2n]],
+  ["the pool has no routes and the policies are", []],
+])("the CCIP pool is Disabled if %s off", async (_, routes) => {
+  mocks.readStatus.mockReturnValue(false);
+  mocks.getRoutes.mockReturnValue(routes);
+  mocks.isRouteDisabled.mockReturnValue(true);
+  renderPage();
+
+  const card = await findCard(CCIP_POOL);
+  expect(within(card).getByRole("button", { name: "Already Disabled" })).toBeTruthy();
+});
+
+test.each([
+  ["a route is open", [1n, 2n], false],
+  ["a route cannot be read", [1n, 2n], undefined],
+  ["the routes cannot be listed", undefined, true],
+])("the CCIP pool still offers to disable the routes if %s", async (_, routes, secondRoute) => {
+  mocks.readStatus.mockReturnValue(false);
+  mocks.getRoutes.mockReturnValue(routes);
+  mocks.isRouteDisabled.mockImplementation((route) => (route === 1n ? true : secondRoute));
+
+  expect(await proposeCcipShutdown()).toEqual([CCIP_POOL_CALLS[0]]);
+});
+
+test("the CCIP pool proposes only the policies if every route is already off", async () => {
+  mocks.readStatus.mockReturnValue(true);
+  mocks.getRoutes.mockReturnValue([1n, 2n]);
+  mocks.isRouteDisabled.mockReturnValue(true);
+
+  expect(await proposeCcipShutdown()).toEqual(CCIP_POOL_CALLS.slice(1));
+});
+
+test("slow CCIP route reads do not hide the status of other components", async () => {
+  mocks.readStatus.mockReturnValue(true);
+  mocks.areRoutesLoading = true;
+  renderPage();
+
+  expect(within(await findCard(EMERGENCY_COMPONENT)).getByText("Active")).toBeTruthy();
+  expect(within(await findCard(CCIP_POOL)).queryByText("Active")).toBeNull();
 });
 
 /** Makes the next proposal wait until the returned function is called. */
