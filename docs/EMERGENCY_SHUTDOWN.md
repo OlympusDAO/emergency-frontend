@@ -57,9 +57,12 @@ The frontend depends on files generated from the `olympus-v3` repository. They a
 ```bash
 pnpm codegen:emergency
 pnpm lint
+pnpm test
 ```
 
 `pnpm lint` formats the generated files, which otherwise fail the CI lint check. Codegen fetches `emergency-config.json`, `emergency-abis.json` and `env.json` from GitHub and generates TypeScript files into `src/generated/emergency/`. See [Codegen](#codegen) for details.
+
+`pnpm test` fails if a component needs an ABI that the app does not know. See [New ABI keys](#new-abi-keys).
 
 ### Development
 
@@ -82,7 +85,7 @@ pnpm preview
 pnpm test
 ```
 
-Runs Vitest once in a jsdom environment (`vitest.config.ts`). It picks up `src/**/*.test.{ts,tsx}`. The tests in `batch-submission.test.tsx` cover the [batch flow](#batch-flow), the [pre-signing check](#checkshutdownscomponents-chainid), partly disabled components, [pending proposals and the queue position](#queue-position) and the Yield Repurchase Facility calldata. wagmi and the Safe SDKs are mocked, so the tests need no wallet, network or API key.
+Runs Vitest once in a jsdom environment (`vitest.config.ts`). It picks up `src/**/*.test.{ts,tsx}`. The tests in `batch-submission.test.tsx` cover the [batch flow](#batch-flow), the [pre-signing check](#checkshutdownscomponents-chainid), partly disabled components, the CCIP route status, [pending proposals and the queue position](#queue-position) and the Yield Repurchase Facility calldata. The tests in `utils/buildTransactions.test.ts` build the shutdown calls of every component on every chain where it is available. wagmi and the Safe SDKs are mocked, so the tests need no wallet, network or API key.
 
 ---
 
@@ -143,7 +146,7 @@ Codegen leaves out every component that uses a function in `EXCLUDED_FUNCTIONS`.
 
 | Function | Reason |
 |----------|--------|
-| `withdrawLiquidity` | Withdraws the liquidity of the CCIP pool (`ccip-token-pool-mainnet`). An emergency only needs the routes to stop, which `CCIPTokenPoolConfig.disableAllChains` does. The dashboard offers that call once the upstream config has it |
+| `withdrawLiquidity` | Withdraws the liquidity of the CCIP pool on Sepolia (`ccip-token-pool-sepolia`). An emergency only needs the routes to stop. On mainnet, `ccip-token-pool-mainnet` does that with `CCIPTokenPoolConfig.disableAllChains` |
 
 ### Source URLs
 
@@ -157,7 +160,13 @@ https://raw.githubusercontent.com/OlympusDAO/olympus-v3/master/src/scripts/env.j
 
 ### What the codegen produces
 
-The script generates 4 TypeScript files and 12 ABI JSON files. The TypeScript files start with a "DO NOT EDIT" comment. The JSON files have no such comment, but do not edit them either.
+The script generates 4 TypeScript files and 13 ABI JSON files. The TypeScript files start with a "DO NOT EDIT" comment. The JSON files have no such comment, but do not edit them either.
+
+### New ABI keys
+
+Codegen does not register new ABIs in the app. If a shutdown call uses a new ABI key, add it to `ABI_MAP` in `src/views/EmergencyShutdown/utils/buildTransactions.ts`. Without it, the proposal fails with `Unknown ABI key`.
+
+To show the status of such a call, also add a check to `getDefaultStatusCheck` in `hooks/useComponentStatus.ts`. If the component has a `statusCheck` with a new ABI key, add the key to `ABI_MAP` in that file instead.
 
 ---
 
@@ -171,6 +180,7 @@ src/generated/emergency/
 ├── abis/              # Individual ABI JSON files
 │   ├── bond_manager.json
 │   ├── ccip_lock_release_pool.json
+│   ├── ccip_token_pool_config.json
 │   ├── cooler_v2.json
 │   ├── cross_chain_bridge.json
 │   ├── emergency.json
@@ -197,7 +207,7 @@ Defines the core types used throughout the app:
 
 ### `components.ts`
 
-Exports `EMERGENCY_COMPONENTS` — a readonly array of the 18 emergency components that the dashboard offers. Each component defines:
+Exports `EMERGENCY_COMPONENTS` — a readonly array of the 20 emergency components that the dashboard offers. Each component defines:
 
 - Which chains it's available on (`availableOn`)
 - Which multisig owns it (`owner`: `"emergency"` or `"dao"`)
@@ -293,6 +303,8 @@ Treasury Withdrawals and OHM Minting have a `statusCheck`: they read `active()` 
 | `yield_repurchase_facility` | `isShutdown()` | Yes (true = shutdown) |
 | `emergency` | `isActive()` | No (false = shutdown) |
 
+`CCIPTokenPoolConfig.disableAllChains` has no single read. `useCcipRoutesDisabled` lists the routes of the pool with `getSupportedChains()` and reads `isChainDisabled()` for each. The call is in effect only if every route is disabled, or the pool has no routes. If a read fails and no route is known to be open, the call is not confirmed.
+
 The status of a component combines its calls:
 
 | Status | Meaning |
@@ -306,7 +318,9 @@ If the status is `partial`, `remainingCalls` leaves out the calls that are alrea
 
 `completedCalls` holds the calls that are confirmed in effect.
 
-**Returns**: `{ statuses: Record<string, "active" | "partial" | "disabled" | "unknown">, remainingCalls: Record<string, readonly EmergencyCall[]>, completedCalls: Record<string, readonly EmergencyCall[]>, isLoading: boolean }`
+**Returns**: `{ statuses: Record<string, "active" | "partial" | "disabled" | "unknown">, remainingCalls: Record<string, readonly EmergencyCall[]>, completedCalls: Record<string, readonly EmergencyCall[]>, loading: Record<string, boolean> }`
+
+`loading` is per component. Only the CCIP token pool waits for the route reads, so a slow RPC answer there does not hide the other statuses.
 
 **Caching**: `refetchInterval: 30s`, `staleTime: 10s` — on-chain status can change, so we poll.
 
@@ -602,6 +616,7 @@ src/
     ├── hooks/
     │   ├── useIsSafeSigner.ts
     │   ├── useComponentStatus.ts
+    │   ├── useCcipRoutesDisabled.ts
     │   ├── useEmergencyShutdown.ts
     │   ├── usePendingProposals.ts
     │   ├── useBatchQueue.ts
@@ -611,6 +626,7 @@ src/
     └── utils/
         ├── safeTransaction.ts
         ├── buildTransactions.ts
+        ├── buildTransactions.test.ts   # Builds the calls of every component
         ├── checkShutdowns.ts
         ├── queuedCalls.ts
         ├── constants.ts
@@ -621,5 +637,6 @@ src/
 
 ## Known Limitations
 
+- **Hand-written CCIP ABI**: the upstream emergency ABIs do not have `getSupportedChains()` and `isChainDisabled()`, so `useCcipRoutesDisabled.ts` declares them. If the contracts change, codegen does not update them.
 - **Node.js polyfills**: `@safe-global/protocol-kit` uses Node.js built-ins (`Buffer`, `stream`, etc.). The `vite-plugin-node-polyfills` plugin is required in `vite.config.ts` to shim these for the browser.
 - **RainbowKit + wagmi version lock**: RainbowKit 2.2.x requires `wagmi ^2.9.0`. Do not upgrade to wagmi v3 without a matching RainbowKit release.

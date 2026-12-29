@@ -17,6 +17,7 @@ import {
   trsryAbi,
 } from "@/generated/emergency";
 import type { Abi } from "viem";
+import { useCcipRoutesDisabled } from "./useCcipRoutesDisabled.ts";
 
 /** `partial`: some of the component's calls are already in effect, but not all. */
 export type ComponentStatus = "active" | "partial" | "disabled" | "unknown";
@@ -111,13 +112,18 @@ function resolveStatusCheck(
   return check && { ...check, address };
 }
 
+/** `disableAllChains` has no single status read, so `useCcipRoutesDisabled` checks it. */
+const usesRouteStatus = ({ statusCheck }: EmergencyComponent, call: EmergencyCall) =>
+  !statusCheck && call.abi === "ccip_token_pool_config" && call.function === "disableAllChains";
+
 export function useComponentStatus(chainId: ChainId): {
   statuses: Record<string, ComponentStatus>;
   /** The calls that still need to run. Leaves out those already in effect if the status is `partial`. */
   remainingCalls: Record<string, readonly EmergencyCall[]>;
   /** The calls that are confirmed in effect. */
   completedCalls: Record<string, readonly EmergencyCall[]>;
-  isLoading: boolean;
+  /** Per component, so slow CCIP route reads do not hide the status of the others. */
+  loading: Record<string, boolean>;
 } {
   const chainName: ChainName | undefined = CHAIN_ID_TO_NAME[chainId];
   const chainComponents = EMERGENCY_COMPONENTS.filter(
@@ -131,7 +137,8 @@ export function useComponentStatus(chainId: ChainId): {
     }),
   );
 
-  const { data, isLoading } = useReadContracts({
+  const { routesDisabled, isLoading: areRoutesLoading } = useCcipRoutesDisabled(chainId);
+  const { data, isLoading: areChecksLoading } = useReadContracts({
     contracts: checks.map(({ check }) => ({
       address: check.address,
       abi: check.abi,
@@ -152,12 +159,21 @@ export function useComponentStatus(chainId: ChainId): {
       isShutdown.set(call, result.result === check.trueIsShutdown);
     }
   });
+  if (routesDisabled !== undefined) {
+    for (const component of chainComponents) {
+      for (const call of component.calls) {
+        if (usesRouteStatus(component, call)) isShutdown.set(call, routesDisabled);
+      }
+    }
+  }
 
   const statuses: Record<string, ComponentStatus> = {};
   const remainingCalls: Record<string, readonly EmergencyCall[]> = {};
   const completedCalls: Record<string, readonly EmergencyCall[]> = {};
+  const loading: Record<string, boolean> = {};
 
-  for (const { id, calls } of chainComponents) {
+  for (const component of chainComponents) {
+    const { id, calls } = component;
     const remaining = calls.filter((call) => !isShutdown.get(call));
     const isPartial = remaining.length > 0 && remaining.length < calls.length;
 
@@ -166,7 +182,10 @@ export function useComponentStatus(chainId: ChainId): {
     if (isPartial) statuses[id] = "partial";
     else if (remaining.length === 0) statuses[id] = "disabled";
     else statuses[id] = calls.some((call) => isShutdown.has(call)) ? "active" : "unknown";
+    loading[id] =
+      areChecksLoading ||
+      (areRoutesLoading && calls.some((call) => usesRouteStatus(component, call)));
   }
 
-  return { statuses, remainingCalls, completedCalls, isLoading };
+  return { statuses, remainingCalls, completedCalls, loading };
 }

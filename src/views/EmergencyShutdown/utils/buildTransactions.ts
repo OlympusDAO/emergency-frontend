@@ -14,6 +14,7 @@ import {
   heartAbi,
   emissionManagerAbi,
   bondManagerAbi,
+  ccipTokenPoolConfigAbi,
 } from "@/generated/emergency";
 
 const ABI_MAP: Record<string, Abi> = {
@@ -26,6 +27,7 @@ const ABI_MAP: Record<string, Abi> = {
   reserve_migrator: reserveMigratorAbi as Abi,
   yield_repurchase_facility: yieldRepurchaseFacilityAbi as Abi,
   bond_manager: bondManagerAbi as Abi,
+  ccip_token_pool_config: ccipTokenPoolConfigAbi as Abi,
 };
 
 function resolveContractAddress(contractKey: string, chainId: ChainId): `0x${string}` {
