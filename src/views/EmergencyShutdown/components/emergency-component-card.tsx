@@ -13,16 +13,16 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Separator } from "@/components/ui/separator";
-import { IconExternalLink, IconChevronDown } from "@tabler/icons-react";
+import { IconAlertTriangle, IconExternalLink, IconChevronDown } from "@tabler/icons-react";
 import type { EmergencyComponent, ChainId } from "@/generated/emergency";
 import { EMERGENCY_ADDRESSES } from "@/generated/emergency";
-import type { PendingProposal } from "../hooks";
+import type { ComponentStatus, PendingProposal } from "../hooks";
 import { EXPLORER_URL } from "../utils";
 
 interface EmergencyComponentCardProps {
   component: EmergencyComponent;
   chainId: ChainId;
-  status: "active" | "disabled" | "unknown";
+  status: ComponentStatus;
   statusLoading: boolean;
   canExecute: boolean;
   onDisable: (component: EmergencyComponent) => void;
@@ -30,6 +30,13 @@ interface EmergencyComponentCardProps {
   isInBatch?: boolean;
   onToggleBatch?: (component: EmergencyComponent) => void;
 }
+
+const STATUS_LABEL: Record<ComponentStatus, string> = {
+  active: "Active",
+  partial: "Partially Disabled",
+  disabled: "Disabled",
+  unknown: "Unknown",
+};
 
 const SEVERITY_DOT_COLOR: Record<string, string> = {
   critical: "bg-red-500",
@@ -115,8 +122,26 @@ export function EmergencyComponentCard({
                     {component.severity}
                   </span>
                   {pendingProposal && (
-                    <Badge variant="outline" className="border-amber-500 text-amber-600">
+                    <Badge
+                      variant="outline"
+                      className={
+                        pendingProposal.mayFail
+                          ? "border-red-500 text-red-600"
+                          : "border-amber-500 text-amber-600"
+                      }
+                      render={
+                        <a
+                          href={pendingProposal.safeAppUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                      }
+                    >
+                      {pendingProposal.mayFail && <IconAlertTriangle />}
                       Pending {pendingProposal.confirmations}/{pendingProposal.threshold}
+                      {pendingProposal.mayFail && ", may fail"}
+                      <IconExternalLink />
                     </Badge>
                   )}
                 </div>
@@ -124,6 +149,12 @@ export function EmergencyComponentCard({
                 <p className="text-sm text-muted-foreground line-clamp-1">
                   {component.description}
                 </p>
+                {pendingProposal?.mayFail && (
+                  <p className="text-sm text-red-600">
+                    The pending proposal repeats a shutdown call that is already in effect, so it
+                    may fail. Simulate it in the Safe App before you sign it.
+                  </p>
+                )}
               </div>
 
               {/* Right: status + button + chevron in one row */}
@@ -140,56 +171,35 @@ export function EmergencyComponentCard({
                           : "secondary"
                     }
                   >
-                    {status === "active"
-                      ? "Active"
-                      : status === "disabled"
-                        ? "Disabled"
-                        : "Unknown"}
+                    {STATUS_LABEL[status]}
                   </Badge>
                 )}
 
-                {pendingProposal ? (
+                {onToggleBatch && canExecute && status !== "disabled" && (
                   <Button
-                    variant="outline"
+                    variant={isInBatch ? "outline" : "secondary"}
                     size="default"
-                    className="border-amber-500 text-amber-600 hover:bg-amber-500/10"
+                    className={isInBatch ? "" : "border-foreground"}
                     onClick={(e) => {
                       e.stopPropagation();
-                      window.open(pendingProposal.safeAppUrl, "_blank");
+                      onToggleBatch(component);
                     }}
                   >
-                    <IconExternalLink className="size-3.5" />
-                    Pending ({pendingProposal.confirmations}/{pendingProposal.threshold})
+                    {isInBatch ? "Remove from Batch" : "Add to Batch"}
                   </Button>
-                ) : (
-                  <>
-                    {onToggleBatch && canExecute && status !== "disabled" && (
-                      <Button
-                        variant={isInBatch ? "outline" : "secondary"}
-                        size="default"
-                        className={isInBatch ? "" : "border-foreground"}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleBatch(component);
-                        }}
-                      >
-                        {isInBatch ? "Remove from Batch" : "Add to Batch"}
-                      </Button>
-                    )}
-                    <Button
-                      variant="default"
-                      size="default"
-                      className="px-5 font-semibold bg-foreground text-background hover:bg-foreground/80"
-                      disabled={!canExecute || status === "disabled"}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDisable(component);
-                      }}
-                    >
-                      {status === "disabled" ? "Already Disabled" : "Disable"}
-                    </Button>
-                  </>
                 )}
+                <Button
+                  variant="default"
+                  size="default"
+                  className="px-5 font-semibold bg-foreground text-background hover:bg-foreground/80"
+                  disabled={!canExecute || status === "disabled"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDisable(component);
+                  }}
+                >
+                  {status === "disabled" ? "Already Disabled" : "Propose Shutdown"}
+                </Button>
 
                 <IconChevronDown
                   className={`size-4 text-muted-foreground transition-transform ${expanded ? "rotate-180" : ""}`}
@@ -216,7 +226,7 @@ export function EmergencyComponentCard({
                   <p className="text-sm font-medium text-foreground mb-1">Shutdown Actions</p>
                   <div className="flex flex-wrap gap-1">
                     {component.calls.map((call) => (
-                      <Badge key={call.signature} variant="secondary">
+                      <Badge key={`${call.contractKey}-${call.signature}`} variant="secondary">
                         {call.function}()
                       </Badge>
                     ))}

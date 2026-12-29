@@ -58,4 +58,5 @@ export interface ChainAddresses {
   readonly chainId: ChainId;
   readonly contracts: Readonly<Record<string, `0x${string}`>>;
   readonly multisigs: Readonly<Partial<Record<MultisigOwner, `0x${string}`>>>;
+  readonly tokens: Readonly<Record<string, `0x${string}`>>;
 }

@@ -1,188 +1,74 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useMutationState,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useAccount, useChainId } from "wagmi";
-import { encodeFunctionData, type Abi } from "viem";
-import { readContract } from "wagmi/actions";
+import { getConnectorClient } from "wagmi/actions";
+import type { Address } from "viem";
 import type { MetaTransactionData } from "@safe-global/types-kit";
-import Safe from "@safe-global/protocol-kit";
+import Safe, { type Eip1193Provider } from "@safe-global/protocol-kit";
 import {
   EMERGENCY_ADDRESSES,
+  type ChainAddresses,
   type ChainId,
   type EmergencyComponent,
-  type EmergencyCallArg,
   type MultisigOwner,
-  emergencyAbi,
-  coolerV2Abi,
-  crossChainBridgeAbi,
-  peripheryEnablerAbi,
-  reserveMigratorAbi,
-  yieldRepurchaseFacilityAbi,
-  ccipLockReleasePoolAbi,
-  heartAbi,
-  emissionManagerAbi,
-  bondManagerAbi,
 } from "@/generated/emergency";
 import { config } from "@/config/wagmi";
+import { buildTransactions } from "../utils/buildTransactions.ts";
 import { createSafeApiKit, getSafeAppUrl } from "../utils/safeTransaction.ts";
+import { safeQueueKey } from "./usePendingProposals.ts";
 
-const ABI_MAP: Record<string, Abi> = {
-  emergency: emergencyAbi as Abi,
-  cooler_v2: coolerV2Abi as Abi,
-  heart: heartAbi as Abi,
-  emission_manager: emissionManagerAbi as Abi,
-  cross_chain_bridge: crossChainBridgeAbi as Abi,
-  periphery_enabler: peripheryEnablerAbi as Abi,
-  reserve_migrator: reserveMigratorAbi as Abi,
-  yield_repurchase_facility: yieldRepurchaseFacilityAbi as Abi,
-  ccip_lock_release_pool: ccipLockReleasePoolAbi as Abi,
-  bond_manager: bondManagerAbi as Abi,
-};
-
-export interface ShutdownResult {
+interface ShutdownResult {
   safeTxHash: string;
   safeAppUrl: string;
 }
 
-interface BatchShutdownResult {
-  results: { owner: MultisigOwner; components: string[]; result: ShutdownResult }[];
-}
-
-function resolveContractAddress(contractKey: string, chainId: ChainId): `0x${string}` {
-  const addresses = EMERGENCY_ADDRESSES[chainId];
-  if (!addresses) throw new Error(`No addresses for chain ${chainId}`);
-
-  const contractName = contractKey.split(".").pop()!;
-  const address = addresses.contracts[contractName];
-  if (!address) throw new Error(`Contract ${contractName} not found on chain ${chainId}`);
-  return address;
-}
-
-const erc20BalanceOfAbi = [
-  {
-    inputs: [{ name: "account", type: "address" }],
-    name: "balanceOf",
-    outputs: [{ name: "", type: "uint256" }],
-    stateMutability: "view",
-    type: "function",
-  },
-] as const;
+/** Outcome of the proposal submission to one Safe. */
+export type BatchOutcome = {
+  owner: MultisigOwner;
+  components: EmergencyComponent[];
+} & ({ status: "submitted"; result: ShutdownResult } | { status: "failed"; error: string });
 
 /**
- * Resolve a dynamic arg value at runtime.
- *
- * - `pool_balance`: reads the OHM balance of the token pool contract
- * - `external.tokens.*`: resolves token addresses from chain config
- * - Static values pass through as-is
- */
-async function resolveDynamicArg(
-  arg: EmergencyCallArg,
-  contractAddress: `0x${string}`,
-  chainId: ChainId,
-): Promise<unknown> {
-  if (arg.value !== "dynamic" || !arg.envKey) {
-    // Static value
-    if (arg.type === "bytes" && arg.value === "") return "0x";
-    if (arg.type === "bool") return Boolean(arg.value);
-    return arg.value;
-  }
-
-  const addresses = EMERGENCY_ADDRESSES[chainId];
-  if (!addresses) throw new Error(`No addresses for chain ${chainId}`);
-
-  // pool_balance: read OHM.balanceOf(tokenPoolContract)
-  if (arg.envKey === "pool_balance") {
-    const ohmAddress = addresses.contracts["OHM"];
-    if (!ohmAddress) throw new Error("OHM contract not found on chain");
-
-    const balance = await readContract(config, {
-      address: ohmAddress,
-      abi: erc20BalanceOfAbi,
-      functionName: "balanceOf",
-      args: [contractAddress],
-      chainId,
-    });
-    return balance;
-  }
-
-  // external.tokens.X,external.tokens.Y → resolve token addresses from config
-  if (arg.envKey.includes("external.tokens.")) {
-    // These token addresses are not in our config — they need to be hardcoded
-    // or resolved from an on-chain registry. For now, throw a clear error.
-    throw new Error(
-      `Dynamic token resolution for "${arg.envKey}" is not yet supported. ` +
-        `This component requires manual token address configuration.`,
-    );
-  }
-
-  throw new Error(`Unknown dynamic envKey: ${arg.envKey}`);
-}
-
-/**
- * Build MetaTransactionData[] for a list of components.
- * All components must target the same Safe.
- */
-async function buildTransactions(
-  components: EmergencyComponent[],
-  chainId: ChainId,
-): Promise<MetaTransactionData[]> {
-  const transactions: MetaTransactionData[] = [];
-
-  for (const component of components) {
-    for (const call of component.calls) {
-      const abiKey = call.function === "withdrawLiquidity" ? "ccip_lock_release_pool" : call.abi;
-      const abi = ABI_MAP[abiKey];
-      if (!abi) throw new Error(`Unknown ABI key: ${abiKey}`);
-
-      const contractAddress = resolveContractAddress(call.contractKey, chainId);
-
-      const args = await Promise.all(
-        call.args.map((arg: EmergencyCallArg) => resolveDynamicArg(arg, contractAddress, chainId)),
-      );
-
-      const data = encodeFunctionData({
-        abi,
-        functionName: call.function,
-        args: args.length > 0 ? args : undefined,
-      });
-
-      transactions.push({
-        to: contractAddress,
-        data,
-        value: "0",
-      });
-    }
-  }
-
-  return transactions;
-}
-
-/**
- * Propose a batch of transactions to a Safe.
+ * Propose a batch of transactions to a Safe. By default the proposal takes the
+ * next nonce, so it does not wait for queued transactions. `addToEnd` puts it
+ * after them instead.
  */
 async function proposeSafeTransaction(
   transactions: MetaTransactionData[],
   safeAddress: `0x${string}`,
-  senderAddress: `0x${string}`,
+  senderAddress: Address,
   chainId: ChainId,
+  addToEnd: boolean,
 ): Promise<ShutdownResult> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const provider = (window as any).ethereum;
-  if (!provider) throw new Error("No EIP-1193 provider found");
+  // Throws if the connected wallet is on another network or no longer has this account.
+  const wallet = await getConnectorClient(config, { account: senderAddress, chainId });
 
   const protocolKit = await Safe.init({
-    provider: provider as string,
+    provider: wallet as Eip1193Provider,
+    signer: senderAddress,
     safeAddress,
   });
 
+  const apiKit = createSafeApiKit(chainId);
+  // The Safe API can lag behind the chain, so its answer can be a nonce that is already used.
+  const nonce = addToEnd
+    ? Math.max(await protocolKit.getNonce(), Number(await apiKit.getNextNonce(safeAddress)))
+    : undefined;
+
   const safeTransaction = await protocolKit.createTransaction({
     transactions,
+    options: { nonce },
   });
 
   const safeTxHash = await protocolKit.getTransactionHash(safeTransaction);
 
   const signedTransaction = await protocolKit.signTransaction(safeTransaction);
 
-  const apiKit = createSafeApiKit(chainId);
   await apiKit.proposeTransaction({
     safeAddress,
     safeTransactionData: signedTransaction.data,
@@ -195,41 +81,86 @@ async function proposeSafeTransaction(
   return { safeTxHash, safeAppUrl };
 }
 
+/**
+ * Build the shutdown calls for a list of components and propose them to the
+ * Safe of their owner.
+ */
+async function proposeShutdown(
+  owner: MultisigOwner,
+  components: EmergencyComponent[],
+  senderAddress: Address,
+  { chainId, multisigs }: ChainAddresses,
+  addToEnd: boolean,
+): Promise<ShutdownResult> {
+  const safeAddress = multisigs[owner];
+  if (!safeAddress) throw new Error(`No ${owner} multisig address on chain ${chainId}`);
+
+  const transactions = buildTransactions(components, chainId);
+  return proposeSafeTransaction(transactions, safeAddress, senderAddress, chainId, addToEnd);
+}
+
+interface ShutdownRequest {
+  component: EmergencyComponent;
+  addToEnd: boolean;
+}
+
+interface BatchRequest {
+  grouped: Partial<Record<MultisigOwner, EmergencyComponent[]>>;
+  /** Safes whose proposal goes to the end of the queue. */
+  addToEnd: MultisigOwner[];
+}
+
 export function useEmergencyShutdown() {
+  const queryClient = useQueryClient();
   const { address } = useAccount();
   const chainId = useChainId() as ChainId;
   const [lastResult, setLastResult] = useState<ShutdownResult | null>(null);
 
+  // Read from the cache, because a mutation hook only tracks its last submission.
+  const mutationKey = ["propose-shutdown", chainId];
+  const pendingIds = useMutationState({
+    filters: { mutationKey, status: "pending" },
+    select: ({ state }) => (state.variables as ShutdownRequest).component.id,
+  });
+
+  // Not awaited, so a slow Safe API does not delay the result of the submission.
+  const refreshQueues = () => {
+    queryClient.invalidateQueries({ queryKey: safeQueueKey(chainId) });
+  };
+
   const mutation = useMutation({
-    mutationFn: async (component: EmergencyComponent): Promise<ShutdownResult> => {
+    mutationKey,
+    onSuccess: refreshQueues,
+    mutationFn: async ({ component, addToEnd }: ShutdownRequest): Promise<ShutdownResult> => {
       if (!address) throw new Error("Wallet not connected");
 
       const addresses = EMERGENCY_ADDRESSES[chainId];
       if (!addresses) throw new Error(`No addresses for chain ${chainId}`);
 
-      const safeAddress =
-        component.owner === "emergency" ? addresses.multisigs.emergency : addresses.multisigs.dao;
-
-      if (!safeAddress)
-        throw new Error(`No ${component.owner} multisig address on chain ${chainId}`);
-
-      const transactions = await buildTransactions([component], chainId);
-      const result = await proposeSafeTransaction(
-        transactions,
-        safeAddress,
-        address as `0x${string}`,
-        chainId,
+      const result = await proposeShutdown(
+        component.owner,
+        [component],
+        address,
+        addresses,
+        addToEnd,
       );
-
       setLastResult(result);
       return result;
     },
   });
 
+  const batchMutationKey = ["propose-batch-shutdown", chainId];
+  const isBatchPending = useIsMutating({ mutationKey: batchMutationKey }) > 0;
+  const pendingBatchOwners = useMutationState({
+    filters: { mutationKey: batchMutationKey, status: "pending" },
+    select: ({ state }) =>
+      Object.keys((state.variables as BatchRequest).grouped) as MultisigOwner[],
+  }).flat();
+
   const batchMutation = useMutation({
-    mutationFn: async (
-      grouped: Partial<Record<MultisigOwner, EmergencyComponent[]>>,
-    ): Promise<BatchShutdownResult> => {
+    mutationKey: batchMutationKey,
+    onSuccess: refreshQueues,
+    mutationFn: async ({ grouped, addToEnd }: BatchRequest): Promise<BatchOutcome[]> => {
       if (!address) throw new Error("Wallet not connected");
 
       const addresses = EMERGENCY_ADDRESSES[chainId];
@@ -237,53 +168,34 @@ export function useEmergencyShutdown() {
 
       const entries = Object.entries(grouped) as [MultisigOwner, EmergencyComponent[]][];
 
-      const settled = await Promise.allSettled(
-        entries.map(async ([owner, ownerComponents]) => {
-          const safeAddress =
-            owner === "emergency" ? addresses.multisigs.emergency : addresses.multisigs.dao;
-
-          if (!safeAddress) throw new Error(`No ${owner} multisig address on chain ${chainId}`);
-
-          const transactions = await buildTransactions(ownerComponents, chainId);
-          const result = await proposeSafeTransaction(
-            transactions,
-            safeAddress,
-            address as `0x${string}`,
-            chainId,
-          );
-
-          return {
-            owner,
-            components: ownerComponents.map((c) => c.name),
-            result,
-          };
+      return Promise.all(
+        entries.map(async ([owner, components]): Promise<BatchOutcome> => {
+          try {
+            const result = await proposeShutdown(
+              owner,
+              components,
+              address,
+              addresses,
+              addToEnd.includes(owner),
+            );
+            return { status: "submitted", owner, components, result };
+          } catch (e) {
+            return {
+              status: "failed",
+              owner,
+              components,
+              error: e instanceof Error ? e.message : String(e),
+            };
+          }
         }),
       );
-
-      const results: BatchShutdownResult["results"] = [];
-      const errors: string[] = [];
-
-      for (const outcome of settled) {
-        if (outcome.status === "fulfilled") {
-          results.push(outcome.value);
-        } else {
-          errors.push(
-            outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
-          );
-        }
-      }
-
-      if (errors.length > 0 && results.length === 0) {
-        throw new Error(errors.join("; "));
-      }
-
-      return { results };
     },
   });
 
   return {
     shutdown: mutation.mutateAsync,
-    isPending: mutation.isPending,
+    /** IDs of the components whose proposals are being submitted. */
+    pendingIds,
     error: mutation.error,
     lastResult,
     reset: () => {
@@ -291,7 +203,9 @@ export function useEmergencyShutdown() {
       setLastResult(null);
     },
     shutdownBatch: batchMutation.mutateAsync,
-    isBatchPending: batchMutation.isPending,
+    isBatchPending,
+    /** Safes whose batch proposals are being submitted. */
+    pendingBatchOwners,
     batchError: batchMutation.error,
   };
 }

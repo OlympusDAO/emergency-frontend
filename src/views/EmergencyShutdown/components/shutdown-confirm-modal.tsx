@@ -11,21 +11,33 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import type { EmergencyComponent, ChainId } from "@/generated/emergency";
-import { EMERGENCY_ADDRESSES } from "@/generated/emergency";
+import { CHAIN_ID_TO_NAME, EMERGENCY_ADDRESSES } from "@/generated/emergency";
 import { IconExternalLink, IconCheck, IconX } from "@tabler/icons-react";
+import { useLatest, useShutdownCheck, type SafeQueue } from "../hooks";
+import { hasQueueConflict, QueueNotice, SubmittingNotice } from "./queue-notice.tsx";
+import { ShutdownWarnings } from "./shutdown-warnings.tsx";
 
 interface ShutdownConfirmModalProps {
   component: EmergencyComponent | null;
   chainId: ChainId;
+  /** The queue of the Safe that owns the component. */
+  queue?: SafeQueue;
+  /** Another proposal to that Safe is being submitted. */
+  isSafeBusy: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onConfirm: (component: EmergencyComponent) => Promise<{ safeTxHash: string; safeAppUrl: string }>;
+  onConfirm: (
+    component: EmergencyComponent,
+    addToEnd: boolean,
+  ) => Promise<{ safeTxHash: string; safeAppUrl: string }>;
   isPending: boolean;
 }
 
 export function ShutdownConfirmModal({
   component,
   chainId,
+  queue,
+  isSafeBusy,
   open,
   onOpenChange,
   onConfirm,
@@ -36,6 +48,10 @@ export function ShutdownConfirmModal({
     safeAppUrl: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [addToEnd, setAddToEnd] = useState(false);
+  const { warnings, isChecking, runCheck, resetCheck } = useShutdownCheck(chainId);
+  const latestQueue = useLatest(queue);
+  const openId = useLatest(open ? component?.id : undefined);
 
   if (!component) return null;
 
@@ -43,20 +59,34 @@ export function ShutdownConfirmModal({
   const safeAddress =
     component.owner === "emergency" ? addresses?.multisigs.emergency : addresses?.multisigs.dao;
 
-  const handleConfirm = async () => {
+  const submit = async () => {
+    resetCheck();
+    // The dialog can be closed or show another component by the time this ends.
+    const isStillOpen = () => openId.current === component.id;
     try {
       setError(null);
-      const res = await onConfirm(component);
-      setResult(res);
+      const res = await onConfirm(component, addToEnd && hasQueueConflict(queue));
+      if (isStillOpen()) setResult(res);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unknown error");
+      if (isStillOpen()) setError(e instanceof Error ? e.message : "Unknown error");
     }
+  };
+
+  const handleConfirm = async () => {
+    setError(null);
+    const sawConflict = hasQueueConflict(queue);
+    if (!(await runCheck([component]))) return;
+    // The signer has not seen a conflict that appeared during the check.
+    if (!sawConflict && hasQueueConflict(latestQueue.current)) return;
+    await submit();
   };
 
   const handleClose = (nextOpen: boolean) => {
     if (!nextOpen) {
+      resetCheck();
       setResult(null);
       setError(null);
+      setAddToEnd(false);
     }
     onOpenChange(nextOpen);
   };
@@ -74,7 +104,8 @@ export function ShutdownConfirmModal({
             <AlertDialogDescription>
               The shutdown proposal for{" "}
               <span className="font-medium text-foreground">{component.name}</span> has been
-              submitted to the Safe Transaction Service.
+              submitted to the Safe Transaction Service. The component is not shut down until the
+              proposal has the required signatures and is executed.
             </AlertDialogDescription>
           </AlertDialogHeader>
 
@@ -106,14 +137,15 @@ export function ShutdownConfirmModal({
   // Confirmation state
   return (
     <AlertDialog open={open} onOpenChange={handleClose}>
-      <AlertDialogContent>
+      <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <div className="flex items-start justify-between">
           <AlertDialogHeader className="flex-1">
-            <AlertDialogTitle>Confirm Emergency Shutdown</AlertDialogTitle>
+            <AlertDialogTitle>Propose Emergency Shutdown</AlertDialogTitle>
             <AlertDialogDescription>
               You are about to propose an emergency shutdown for{" "}
-              <span className="font-medium text-foreground">{component.name}</span>. This action
-              will create a Safe transaction that requires additional signatures to execute.
+              <span className="font-medium text-foreground">{component.name}</span>. This creates a
+              Safe transaction. The component is not shut down until the transaction has the
+              required signatures and is executed.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <Button
@@ -131,6 +163,12 @@ export function ShutdownConfirmModal({
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">Component</span>
               <span className="text-sm font-medium text-foreground">{component.name}</span>
+            </div>
+            <div className="flex justify-between items-center">
+              <span className="text-sm text-muted-foreground">Network</span>
+              <span className="text-sm font-medium text-foreground">
+                {CHAIN_ID_TO_NAME[chainId]}
+              </span>
             </div>
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">Owner</span>
@@ -153,7 +191,10 @@ export function ShutdownConfirmModal({
             <p className="text-base font-semibold mb-1">Transaction Details</p>
             <div className="space-y-1">
               {component.calls.map((call) => (
-                <div key={call.signature} className="rounded-md bg-muted p-2 text-sm font-mono">
+                <div
+                  key={`${call.contractKey}-${call.signature}`}
+                  className="rounded-md bg-muted p-2 text-sm font-mono"
+                >
                   {call.signature}
                 </div>
               ))}
@@ -171,6 +212,17 @@ export function ShutdownConfirmModal({
             </div>
           )}
 
+          {isSafeBusy && <SubmittingNotice owner={component.owner} />}
+          <QueueNotice
+            owner={component.owner}
+            queue={queue}
+            addToEnd={addToEnd}
+            onAddToEndChange={setAddToEnd}
+            disabled={isPending || isChecking}
+          />
+
+          <ShutdownWarnings warnings={warnings} />
+
           {error && (
             <div className="rounded-md bg-destructive/10 border border-destructive/20 p-3 text-sm text-destructive">
               {error}
@@ -182,8 +234,19 @@ export function ShutdownConfirmModal({
           <AlertDialogCancel disabled={isPending} size="lg">
             Cancel
           </AlertDialogCancel>
-          <Button variant="destructive" size="lg" onClick={handleConfirm} disabled={isPending}>
-            {isPending ? "Submitting..." : "Submit Shutdown Proposal"}
+          <Button
+            variant="destructive"
+            size="lg"
+            onClick={warnings.length > 0 ? submit : handleConfirm}
+            disabled={isPending || isChecking}
+          >
+            {isPending
+              ? "Submitting..."
+              : isChecking
+                ? "Checking..."
+                : warnings.length > 0
+                  ? "Submit Anyway"
+                  : "Submit Shutdown Proposal"}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

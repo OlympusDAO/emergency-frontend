@@ -10,8 +10,8 @@ export function useBatchQueue() {
     );
   }, []);
 
-  const removeFromBatch = useCallback((componentId: string) => {
-    setBatchQueue((prev) => prev.filter((c) => c.id !== componentId));
+  const removeFromBatch = useCallback((...componentIds: string[]) => {
+    setBatchQueue((prev) => prev.filter((c) => !componentIds.includes(c.id)));
   }, []);
 
   const clearBatch = useCallback(() => {
